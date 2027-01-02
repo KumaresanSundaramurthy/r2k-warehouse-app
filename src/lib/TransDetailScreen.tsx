@@ -22,6 +22,8 @@ import { avatarTone, fmtInvoiceDate, fmtQty, initialsOf, inr2, todayYmd } from '
 import { FormField, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import { ModuleHeader, moduleStyles as ms, statusPillTone } from '@/lib/ModuleUI';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { FOOT, sheetCurve } from '@/lib/sheetCurve';
+import { isPdfUrl, usePdfViewer } from '@/lib/PdfViewerModal';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { useModuleAccess } from '@/lib/useModuleAccess';
@@ -93,6 +95,7 @@ export default function TransDetailScreen({ config }: { config: TransDetailConfi
   const transUID = Number(uid);
   const { session } = useAuth();
   const toast = useToast();
+  const pdfViewer = usePdfViewer();
   const access = useModuleAccess(session, config.moduleUID);
   const canEdit = access.canAction('edit');
   const canDelete = access.canAction('delete');
@@ -171,6 +174,7 @@ export default function TransDetailScreen({ config }: { config: TransDetailConfi
 
   const partyName = String(h.PartyName ?? h.CustomerName ?? h.VendorName ?? config.partyLabel).trim() || config.partyLabel;
   const partyMobile = String(h.PartyMobile ?? h.MobileNumber ?? h.ContactNumber ?? '').trim();
+  const partyEmail = String(h.PartyEmail ?? h.EmailAddress ?? '').trim();
   const partyGstin = String(h.PartyGSTIN ?? h.GSTIN ?? '').trim();
   const addrStr = joinAddress(h);
   const av = avatarTone(partyName, docStatus === 'Cancelled' || docStatus === 'Rejected');
@@ -202,6 +206,15 @@ export default function TransDetailScreen({ config }: { config: TransDetailConfi
       `Hi ${partyName}, sharing details for ${config.noun.toLowerCase()} ${docNum} of ${inr2(netAmt)}.`,
     );
     Linking.openURL(`https://wa.me/${waPhone}?text=${msg}`).catch(() => {});
+  };
+
+  const openEmail = () => {
+    if (!partyEmail) return;
+    const subject = encodeURIComponent(`${config.noun} ${docNum}`);
+    const body = encodeURIComponent(
+      `Hi ${partyName},\n\nSharing details for ${config.noun.toLowerCase()} ${docNum} of ${inr2(netAmt)}.${balAmt > 0 ? ` Pending balance: ${inr2(balAmt)}.` : ''}`,
+    );
+    Linking.openURL(`mailto:${partyEmail}?subject=${subject}&body=${body}`).catch(() => {});
   };
 
   const handlePrintPdf = async (mode: 'print' | 'pdf') => {
@@ -404,16 +417,26 @@ export default function TransDetailScreen({ config }: { config: TransDetailConfi
               <View style={st.partyMid}>
                 <T style={st.partyName} numberOfLines={1}>{partyName}</T>
                 {!!partyMobile && <T style={st.partySub}>{partyMobile}</T>}
+                {!!partyEmail && <T style={st.partySub} numberOfLines={1}>{partyEmail}</T>}
                 {!!addrStr && <T style={st.partySub} numberOfLines={2}>{addrStr}</T>}
               </View>
-              {!!partyMobile && (
+              {!!(partyMobile || partyEmail) && (
                 <View style={st.contactActions}>
-                  <Pressable onPress={openCall} style={st.iconAction} accessibilityLabel={`Call ${config.partyLabel.toLowerCase()}`}>
-                    <Ionicons name="call-outline" size={16} color={lux.emerald} />
-                  </Pressable>
-                  <Pressable onPress={openWhatsApp} style={[st.iconAction, st.waAction]} accessibilityLabel={`WhatsApp ${config.partyLabel.toLowerCase()}`}>
-                    <Ionicons name="logo-whatsapp" size={16} color="#15803D" />
-                  </Pressable>
+                  {!!partyMobile && (
+                    <Pressable onPress={openCall} style={st.iconAction} accessibilityLabel={`Call ${config.partyLabel.toLowerCase()}`}>
+                      <Ionicons name="call-outline" size={16} color={lux.emerald} />
+                    </Pressable>
+                  )}
+                  {!!partyMobile && (
+                    <Pressable onPress={openWhatsApp} style={[st.iconAction, st.waAction]} accessibilityLabel={`WhatsApp ${config.partyLabel.toLowerCase()}`}>
+                      <Ionicons name="logo-whatsapp" size={16} color="#15803D" />
+                    </Pressable>
+                  )}
+                  {!!partyEmail && (
+                    <Pressable onPress={openEmail} style={[st.iconAction, st.mailAction]} accessibilityLabel={`Email ${config.partyLabel.toLowerCase()}`}>
+                      <Ionicons name="mail-outline" size={16} color={lux.teal} />
+                    </Pressable>
+                  )}
                 </View>
               )}
             </View>
@@ -527,7 +550,14 @@ export default function TransDetailScreen({ config }: { config: TransDetailConfi
               {docs.length > 0 && (
                 <View style={[st.docList, images.length > 0 && { marginTop: 10 }]}>
                   {docs.map((doc) => (
-                    <Pressable key={doc.key} onPress={() => Linking.openURL(doc.url).catch(() => {})} style={st.docChip}>
+                    <Pressable
+                      key={doc.key}
+                      onPress={() => {
+                        if (isPdfUrl(doc.url, null, doc.name)) pdfViewer.open({ url: doc.url, title: doc.name });
+                        else Linking.openURL(doc.url).catch(() => {});
+                      }}
+                      style={st.docChip}
+                    >
                       <Ionicons name="document-text-outline" size={16} color={lux.emerald} />
                       <T style={st.docName} numberOfLines={1}>{doc.name}</T>
                       <Ionicons name="open-outline" size={14} color={lux.inkFaint} />
@@ -560,7 +590,7 @@ export default function TransDetailScreen({ config }: { config: TransDetailConfi
 
       {/* Floating Bottom Action Bar */}
       {showBar && (
-        <SafeAreaView edges={['bottom']} style={st.actionBarWrap}>
+        <SafeAreaView edges={['bottom']} style={[st.actionBarWrap, sheetCurve.foot]}>
           <View style={st.actionBar}>
             {canDelete && !!actions.deletePath && (
               <Pressable onPress={handleDelete} disabled={busy} style={st.actIconDanger} accessibilityLabel={`Delete ${config.noun}`}>
@@ -697,6 +727,7 @@ const st = StyleSheet.create({
   contactActions: { flexDirection: 'row', gap: 8 },
   iconAction: { width: 34, height: 34, borderRadius: 10, backgroundColor: lux.sageTint, alignItems: 'center', justifyContent: 'center' },
   waAction: { backgroundColor: '#E7F6EC' },
+  mailAction: { backgroundColor: lux.tealTint },
   countBadge: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: lux.canvas, borderWidth: 1, borderColor: lux.line },
   countBadgeTxt: { fontFamily: font.semi, fontSize: 11, color: lux.inkSoft },
   itemRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 },
@@ -722,19 +753,19 @@ const st = StyleSheet.create({
     position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 20, elevation: 12,
     backgroundColor: '#FAF9F6', borderTopWidth: 1, borderTopColor: lux.sageLine,
   },
-  actionBar: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 16, paddingTop: 10, paddingBottom: 10 },
+  actionBar: { flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
   actIcon: {
-    width: 44, height: 46, borderRadius: 13,
+    width: 44, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.amberTint, borderWidth: 1, borderColor: '#F2DDA8',
     alignItems: 'center', justifyContent: 'center',
   },
   actIconDanger: {
-    width: 44, height: 46, borderRadius: 13,
+    width: 44, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5',
     alignItems: 'center', justifyContent: 'center',
   },
   actPrimaryBtn: {
-    flex: 1, height: 46, borderRadius: 13,
+    flex: 1, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.emerald,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
   },

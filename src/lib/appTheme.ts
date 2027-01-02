@@ -120,7 +120,7 @@ export function greeting(d = new Date()): string {
 }
 
 /**
- * Quiet-luxury R2K ERP palette — SINGLE SOURCE OF TRUTH for the mobile app.
+ * Quiet-luxury R2K One palette — SINGLE SOURCE OF TRUTH for the mobile app.
  * Change a token here and every screen using `lux` updates together.
  */
 export const lux = {
@@ -185,4 +185,13 @@ export function fmtIndian(n: number): string {
   let rest = intRaw.slice(0, -3);
   if (rest) rest = rest.replace(/\B(?=(\d{2})+(?!\d))/g, ',');
   return `${v < 0 ? '−' : ''}${rest ? `${rest},` : ''}${last3}${dec ? `.${dec}` : ''}`;
+}
+
+// Trims DB padding zeros (250.00000000 → 250.00) without rounding real digits
+export function toDecimalText(value: unknown, decimals = 2): string {
+  if (value === null || value === undefined || value === '') return '';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  const fixed = n.toFixed(decimals);
+  return Number(fixed) === n ? fixed : String(n);
 }

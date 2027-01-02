@@ -1,14 +1,14 @@
 /**
  * Vendors master screen — full parity with Customers:
- * clickable stat filters (Option A instant mini logo loader), CSV export,
+ * clickable stat filters (Option A instant mini logo loader), CSV/Excel/PDF export,
  * first-image avatar with 3s auto-slide preview carousel, 3-tab detail overlay
  * (Overview | Transactions | Statement), and Clone / Email / Call / WhatsApp / Edit / Delete.
  */
 import * as Haptics from 'expo-haptics';
-import { Stack, router } from 'expo-router';
+import { Stack, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, Linking, RefreshControl, StyleSheet,
+  ActivityIndicator, Alert, Linking, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
@@ -27,8 +27,9 @@ import {
   CarouselImage, DetailAddressBlock, DetailGallery, DetailHeroCard, DetailInfoRow, DetailSection, DetailSheet,
   DetailStatusToggle, ImageCarouselModal, extractImageAttachments, detailFooterStyles as df,
 } from '@/lib/DetailSheet';
-import { saveTextFile } from '@/lib/exportClient';
+import { ExportFormat, ExportSheet, exportAndSaveFile } from '@/lib/exportClient';
 import { avatarTone, compactInr, initialsOf } from '@/lib/invoiceKit';
+import { RowAvatar } from '@/lib/RowAvatar';
 import {
   ModuleEmptyState, ModuleHeader, SearchFilterRow, StatsRibbon, StatsRibbonItem,
   moduleStyles as ms,
@@ -36,7 +37,7 @@ import {
 import {
   EMPTY_PARTY_FILTER, PartyFilterSheet, PartyFilterState, countPartyFilters,
 } from '@/lib/PartyFilterSheet';
-import { PartyFormSheet } from '@/lib/PartyFormSheet';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
@@ -111,7 +112,8 @@ export default function VendorsScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [exporting, setExporting] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [error, setError] = useState('');
   const reqId = useRef(0);
 
@@ -152,11 +154,13 @@ export default function VendorsScreen() {
     setCarouselOpen(true);
   };
 
-  /* Add / Edit / Clone form state */
-  const [formOpen, setFormOpen] = useState(false);
-  const [cloneMode, setCloneMode] = useState(false);
-  const [editUID, setEditUID] = useState<number | undefined>(undefined);
-  const [editData, setEditData] = useState<PartyDetailData | null>(null);
+  const hasMounted = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (hasMounted.current) fetchPage(1, true);
+      hasMounted.current = true;
+    }, [fetchPage]),
+  );
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
@@ -282,46 +286,26 @@ export default function VendorsScreen() {
     }
   };
 
-  /* Client-side CSV export respecting active search & stat filter */
-  const handleExportCsv = async () => {
+  /* Server-side CSV / Excel / PDF export matching Customers */
+  const handleExport = async (format: ExportFormat) => {
     if (!session || exporting) return;
-    setExporting(true);
+    setExporting(format);
     try {
-      const res = await getVendorsPage(session, 1, debounced, 500, extraFilter);
-      const esc = (v: unknown) => {
-        const s = String(v ?? '');
-        return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+      const filter: CustomerListFilter = {
+        ...extraFilter,
+        ...(debounced ? { SearchAllData: debounced } : {}),
       };
-      const lines = [
-        esc(session.Org.OrgName || 'R2K ERP'),
-        esc(`Vendor List — ${statLabels[activeStat]}`),
-        '',
-        ['#', 'Vendor No', 'Name', 'Area', 'Mobile', 'Email', 'GSTIN', 'Company', 'Balance', 'Balance Type', 'Status'].map(esc).join(','),
-      ];
-      res.rows.forEach((v, idx) => {
-        lines.push([
-          idx + 1,
-          v.VendorNumber ?? '',
-          v.Name ?? '',
-          v.Area ?? '',
-          v.MobileNumber ?? '',
-          v.EmailAddress ?? '',
-          v.GSTIN ?? '',
-          v.CompanyName ?? '',
-          Number(v.ClosingBalance ?? 0).toFixed(2),
-          v.ClosingBalanceType ?? '',
-          Number(v.IsActive ?? 1) === 1 ? 'Active' : 'Inactive',
-        ].map(esc).join(','));
+      const result = await exportAndSaveFile({
+        path: 'api/vendors/exportVendors',
+        type: format,
+        fileBaseName: 'Vendor_Data',
+        body: { orgId: session.Org.OrgUID, Filter: filter },
       });
-      await saveTextFile({
-        fileName: 'Vendor_Data.csv',
-        mime: 'text/csv',
-        content: `\uFEFF${lines.join('\n')}\n`,
-      });
+      if (!result.cancelled) setExportOpen(false);
     } catch (e: any) {
       Alert.alert('Export failed', e?.message ?? 'Could not export vendors.');
     } finally {
-      setExporting(false);
+      setExporting(null);
     }
   };
 
@@ -382,7 +366,6 @@ export default function VendorsScreen() {
     const bal = Number(item.ClosingBalance ?? 0);
     const balType = String(item.ClosingBalanceType ?? 'Credit');
     const isPayable = balType === 'Credit' && bal > 0.01;
-    const av = avatarTone(name, Number(item.IsActive ?? 1) === 0);
     const rowImages = parseVendorImages(item);
 
     return (
@@ -390,29 +373,7 @@ export default function VendorsScreen() {
         onPress={() => openDetail(item)}
         style={({ pressed }) => [st.card, pressed && { opacity: 0.88, transform: [{ scale: 0.992 }] }]}
       >
-        {rowImages.length > 0 ? (
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              openCarousel(rowImages, name);
-            }}
-            hitSlop={4}
-            style={st.avatarImgWrap}
-            accessibilityRole="button"
-            accessibilityLabel={`Preview ${name} images`}
-          >
-            <Image source={{ uri: rowImages[0].url }} style={st.avatarImg} resizeMode="cover" />
-            {rowImages.length > 1 && (
-              <View style={st.avatarBadge}>
-                <T style={st.avatarBadgeTxt}>{rowImages.length}</T>
-              </View>
-            )}
-          </Pressable>
-        ) : (
-          <View style={[st.avatar, { backgroundColor: av.bg }]}>
-            <T style={[st.avatarTxt, { color: av.fg }]}>{initialsOf(name)}</T>
-          </View>
-        )}
+        <RowAvatar images={rowImages} name={name} inactive={Number(item.IsActive ?? 1) === 0} />
         <View style={st.body}>
           <View style={st.line}>
             <T style={st.name} numberOfLines={1}>{name}</T>
@@ -483,24 +444,19 @@ export default function VendorsScreen() {
           <View style={st.hdrRight}>
             {mainTab === 'vendors' && canExport && (
               <Pressable
-                onPress={handleExportCsv}
-                disabled={exporting}
+                onPress={() => setExportOpen(true)}
                 style={({ pressed }) => [st.hdrExportBtn, pressed && { opacity: 0.8 }]}
                 accessibilityRole="button"
-                accessibilityLabel="Export vendors CSV"
+                accessibilityLabel="Export vendors"
               >
-                {exporting ? (
-                  <ActivityIndicator size="small" color={lux.gold} />
-                ) : (
-                  <Ionicons name="download-outline" size={17} color={lux.gold} />
-                )}
+                <Ionicons name="download-outline" size={17} color={lux.gold} />
               </Pressable>
             )}
             {canCreate && (
               <Pressable
                 onPress={() => {
                   if (mainTab === 'groups') setGroupCreateTick((n) => n + 1);
-                  else { setCloneMode(false); setEditUID(undefined); setEditData(null); setFormOpen(true); }
+                  else { router.push('/modules/vendors/new'); }
                 }}
                 style={({ pressed }) => [st.hdrNewBtn, pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] }]}
                 accessibilityRole="button"
@@ -697,13 +653,9 @@ export default function VendorsScreen() {
                       Alert.alert('Please wait', 'Vendor details are still loading.');
                       return;
                     }
+                    const cloneUid = String(selectedRow.VendorUID);
                     setSelectedRow(null);
-                    setTimeout(() => {
-                      setCloneMode(true);
-                      setEditUID(undefined);
-                      setEditData(snapshot);
-                      setFormOpen(true);
-                    }, 180);
+                    router.push({ pathname: '/modules/vendors/edit/[uid]', params: { uid: cloneUid, clone: '1' } });
                   }}
                   style={st.smIconBtn}
                   accessibilityLabel="Clone vendor"
@@ -729,15 +681,9 @@ export default function VendorsScreen() {
               {canEdit && (
                 <Pressable
                   onPress={() => {
-                    const uid = Number(selectedRow.VendorUID);
-                    const dSnapshot = detail;
+                    const uid = String(selectedRow.VendorUID);
                     setSelectedRow(null);
-                    setTimeout(() => {
-                      setCloneMode(false);
-                      setEditUID(uid);
-                      setEditData(dSnapshot);
-                      setFormOpen(true);
-                    }, 180);
+                    router.push({ pathname: '/modules/vendors/edit/[uid]', params: { uid } });
                   }}
                   style={df.btnPrimary}
                 >
@@ -871,6 +817,8 @@ export default function VendorsScreen() {
         mode="vendor"
         value={filterState}
         onApply={(next) => {
+          // Unchanged filter triggers no reload, so the loader would never stop
+          if (JSON.stringify(next) === JSON.stringify(filterState)) return;
           setRows([]);
           setTotal(0);
           setLoading(true);
@@ -883,22 +831,18 @@ export default function VendorsScreen() {
         visible={carouselOpen}
         images={carouselImages}
         title={carouselTitle}
-        intervalMs={3000}
         onClose={() => setCarouselOpen(false)}
       />
 
-      {!!session && (
-        <PartyFormSheet
-          visible={formOpen}
-          role="vendor"
-          session={session}
-          editUID={editUID}
-          editData={editData}
-          cloneMode={cloneMode}
-          onClose={() => setFormOpen(false)}
-          onSaved={() => fetchPage(1, true)}
-        />
-      )}
+      <ExportSheet
+        visible={exportOpen}
+        title="Export Vendors"
+        subtitle={`Current view: ${statLabels[activeStat]}${debounced ? ` · "${debounced}"` : ''}`}
+        exporting={exporting}
+        onSelect={handleExport}
+        onClose={() => setExportOpen(false)}
+      />
+
     </View>
   );
 }
@@ -972,25 +916,6 @@ const st = StyleSheet.create({
     backgroundColor: lux.white, borderRadius: 17, paddingVertical: 11, paddingHorizontal: 13,
     flexDirection: 'row', alignItems: 'center', gap: 11, borderWidth: 1, borderColor: lux.line, ...luxShadow,
   },
-  avatar: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  avatarImgWrap: { width: 40, height: 40, borderRadius: 13, position: 'relative', flexShrink: 0 },
-  avatarImg: { width: 40, height: 40, borderRadius: 13, backgroundColor: '#EDF1EE' },
-  avatarBadge: {
-    position: 'absolute',
-    right: -4,
-    bottom: -4,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    backgroundColor: lux.emerald,
-    borderWidth: 1.5,
-    borderColor: lux.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarBadgeTxt: { fontFamily: font.bold, fontSize: 8.5, color: '#FFFFFF' },
-  avatarTxt: { fontSize: 13, fontFamily: font.bold },
   body: { flex: 1, minWidth: 0, gap: 3 },
   line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   name: { flex: 1, fontSize: 14, fontFamily: font.bold, color: lux.ink },
@@ -1003,6 +928,6 @@ const st = StyleSheet.create({
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   iconAct: { width: 26, height: 26, borderRadius: 8, backgroundColor: lux.sageTint, alignItems: 'center', justifyContent: 'center' },
   bankDiv: { borderTopWidth: 1, borderTopColor: '#EDF1EE', paddingTop: 8, marginTop: 6 },
-  delBtn: { width: 40, height: 44, borderRadius: 12, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
-  smIconBtn: { width: 40, height: 44, borderRadius: 12, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 40, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  smIconBtn: { width: 40, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
 });

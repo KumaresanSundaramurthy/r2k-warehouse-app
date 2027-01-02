@@ -1,5 +1,5 @@
 /**
- * R2K ERP Branded Animated Loader & Processing Overlay.
+ * R2K One Branded Animated Loader & Processing Overlay.
  *
  * Single source of truth: renders the Rainbow Footprint-R mark with silky
  * 60fps native-driver dual counter-rotating emerald & champagne-gold arcs,

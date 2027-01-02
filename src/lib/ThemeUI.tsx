@@ -8,11 +8,14 @@
  * every page, modal, filter sheet, card, input, and icon across the whole app.
  */
 import { Ionicons as RNIonicons } from '@expo/vector-icons';
-import React, { forwardRef } from 'react';
+import React, { createContext, forwardRef, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Dimensions,
   FlatList as RNFlatList,
   FlatListProps,
+  Keyboard,
+  Platform,
   Pressable as RNPressable,
   PressableProps,
   ScrollView as RNScrollView,
@@ -453,23 +456,300 @@ export const Pressable = forwardRef<any, PressableProps>(function ThemedPressabl
   return <RNPressable ref={ref} {...rest} style={mapStyle(style, true)} />;
 }) as typeof RNPressable;
 
+/* ── Global Smart Keyboard Auto-Scroll Bridge (single source of truth) ──
+ * Connects every vertical ThemeUI ScrollView with any TextInput inside it:
+ * - Zero extra paddingBottom (hard stop at the last field — no blank empty space)
+ * - Only scrolls when the focused field is actually covered by the keyboard
+ * - Leaves just a small light gap (~14px) below the focused field
+ * - Clamps scroll target to real content height; keeps position on keyboard close
+ */
+type ScrollKBBridge = {
+  registerFocus: (inputNode: any) => void;
+  registerBlur: (inputNode: any) => void;
+};
+
+const ScrollKBCtx = createContext<ScrollKBBridge | null>(null);
+
+function assignRef(ref: any, value: any) {
+  if (!ref) return;
+  if (typeof ref === 'function') ref(value);
+  else ref.current = value;
+}
+
+function resolveKeyboardTop(
+  restWindowHeight: number,
+  keyboardHeight: number,
+  keyboardScreenY?: number,
+): number {
+  const screenH = Dimensions.get('screen').height;
+  // On edge-to-edge Android (window height matches screen height), screenY shares
+  // the same origin as measureInWindow and is exact across gesture/3-button nav modes.
+  const useScreenY = typeof keyboardScreenY === 'number'
+    && keyboardScreenY > 0
+    && restWindowHeight >= screenH - 2;
+  return useScreenY ? keyboardScreenY : (restWindowHeight - keyboardHeight);
+}
+
+/**
+ * Pure, testable scroll calculation (all coordinates in window space!).
+ * Never mixes `screenY` with `measureInWindow` when Android already resized the viewport.
+ */
+export function computeKeyboardScrollTarget(params: {
+  scrollTop: number;
+  scrollHeight: number;
+  fieldTop: number;
+  fieldHeight: number;
+  restWindowHeight: number;
+  keyboardHeight: number;
+  keyboardScreenY?: number;
+  currentOffset: number;
+  contentHeight: number;
+  comfortGap?: number;
+}): number | null {
+  const {
+    scrollTop, scrollHeight, fieldTop, fieldHeight,
+    restWindowHeight, keyboardHeight, keyboardScreenY, currentOffset, contentHeight,
+    comfortGap = 14,
+  } = params;
+
+  if (keyboardHeight <= 0 || scrollHeight <= 0 || fieldHeight <= 0) return null;
+
+  // Use the RESTING (pre-resize) window height so Android adjustResize never subtracts the keyboard twice!
+  const scrollBottom = scrollTop + scrollHeight;
+  const estWindowKbTop = resolveKeyboardTop(restWindowHeight, keyboardHeight, keyboardScreenY);
+  const alreadyResized = scrollBottom <= estWindowKbTop + 48;
+  const visibleBottom = (alreadyResized ? scrollBottom : Math.min(scrollBottom, estWindowKbTop)) - comfortGap;
+
+  const fieldBottom = fieldTop + fieldHeight;
+  const delta = fieldBottom - visibleBottom;
+
+  // Field is already cleanly visible above the keyboard → NEVER scroll
+  if (delta <= 6) return null;
+
+  // Never scroll past the real end of content (zero empty space below the last field)
+  const maxOffset = contentHeight > 0 ? Math.max(0, contentHeight - scrollHeight) : Number.POSITIVE_INFINITY;
+
+  // Never push the focused field above the top of the ScrollView
+  const maxUp = Math.max(0, Math.floor(fieldTop - scrollTop - 12));
+  const scrollBy = Math.min(Math.ceil(delta), maxUp > 0 ? maxUp : Math.ceil(delta));
+  const targetY = Math.min(maxOffset, Math.max(0, currentOffset + scrollBy));
+
+  return targetY > currentOffset + 2 ? targetY : null;
+}
+
 export const ScrollView = Object.assign(
   forwardRef<any, ScrollViewProps>(function ThemedScrollView(
-    { style, contentContainerStyle, ...rest },
+    { style, contentContainerStyle, onScroll, onLayout, onContentSizeChange, scrollEventThrottle, children, ...rest },
     ref,
   ) {
     const { isDark } = usePreferences();
-    if (!isDark) {
-      return <RNScrollView ref={ref} {...rest} style={style} contentContainerStyle={contentContainerStyle} />;
-    }
-    return (
+    const isHorizontal = !!rest.horizontal;
+    const innerRef = useRef<any>(null);
+    const offsetRef = useRef(0);
+    const viewHeightRef = useRef(0);
+    const contentHeightRef = useRef(0);
+    const baseContentHeightRef = useRef(0);
+    const restWinHRef = useRef(Dimensions.get('window').height);
+    const focusedRef = useRef<any>(null);
+    const kbHeightRef = useRef(0);
+    const kbScreenYRef = useRef<number | undefined>(undefined);
+    const kbOverlapRef = useRef(0);
+    const pendingScrollRef = useRef(false);
+    const [kbOverlap, setKbOverlap] = useState(0);
+    const blurTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+    const setRefs = useCallback((node: any) => {
+      innerRef.current = node;
+      assignRef(ref, node);
+    }, [ref]);
+
+    const ensureVisible = useCallback((node: any, kbHeight: number, kbScreenY?: number, allowExpand = true) => {
+      if (isHorizontal || !node || kbHeight <= 0 || typeof node.measureInWindow !== 'function') return;
+      const scrollNode = innerRef.current;
+      const restWinH = restWinHRef.current || Dimensions.get('window').height;
+
+      const runWithBounds = (scrollTop: number, scrollHeight: number) => {
+        // On edge-to-edge Android (where adjustResize doesn't shrink the ScrollView),
+        // add a temporary bottom inset equal to the exact keyboard overlap ONLY while
+        // the keyboard is open, so bottom fields (e.g. Description) can actually scroll
+        // above the keyboard with zero blank space once the keyboard closes.
+        const scrollBottom = scrollTop + scrollHeight;
+        const estWindowKbTop = resolveKeyboardTop(restWinH, kbHeight, kbScreenY);
+        const rawOverlap = Math.ceil(scrollBottom - estWindowKbTop);
+        const neededOverlap = rawOverlap > 12 ? rawOverlap : 0;
+
+        if (allowExpand && neededOverlap > kbOverlapRef.current + 4) {
+          kbOverlapRef.current = neededOverlap;
+          pendingScrollRef.current = true;
+          setKbOverlap(neededOverlap);
+          // Fallback in case onContentSizeChange doesn't fire promptly
+          if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+          scrollTimerRef.current = setTimeout(() => {
+            if (pendingScrollRef.current) {
+              pendingScrollRef.current = false;
+              ensureVisible(node, kbHeight, kbScreenY, false);
+            }
+          }, 160);
+          return;
+        }
+
+        const effectiveContentH = kbOverlapRef.current > 0
+          ? Math.max(contentHeightRef.current, baseContentHeightRef.current + kbOverlapRef.current)
+          : contentHeightRef.current;
+
+        node.measureInWindow((_x: number, fieldTop: number, _w: number, fieldHeight: number) => {
+          if (!Number.isFinite(fieldTop) || !Number.isFinite(fieldHeight)) return;
+          const targetY = computeKeyboardScrollTarget({
+            scrollTop,
+            scrollHeight,
+            fieldTop,
+            fieldHeight,
+            restWindowHeight: restWinH,
+            keyboardHeight: kbHeight,
+            keyboardScreenY: kbScreenY,
+            currentOffset: offsetRef.current,
+            contentHeight: effectiveContentH,
+            comfortGap: 14,
+          });
+          if (targetY !== null) {
+            innerRef.current?.scrollTo?.({ y: targetY, animated: true });
+          }
+        });
+      };
+
+      if (scrollNode && typeof scrollNode.measureInWindow === 'function') {
+        scrollNode.measureInWindow((_sx: number, sy: number, _sw: number, sh: number) => {
+          if (Number.isFinite(sy) && Number.isFinite(sh) && sh > 0) {
+            runWithBounds(sy, sh);
+          } else {
+            runWithBounds(0, viewHeightRef.current || restWinH);
+          }
+        });
+      } else {
+        runWithBounds(0, viewHeightRef.current || restWinH);
+      }
+    }, [isHorizontal]);
+
+    useEffect(() => {
+      if (isHorizontal) return;
+      const showEvt = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+      const hideEvt = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+      const showSub = Keyboard.addListener(showEvt, (e) => {
+        const h = e?.endCoordinates?.height ?? 0;
+        const sy = e?.endCoordinates?.screenY;
+        // Keep the largest observed window height as the true un-shrunk resting height
+        const curWinH = Dimensions.get('window').height;
+        if (kbHeightRef.current === 0 && curWinH > restWinHRef.current) {
+          restWinHRef.current = curWinH;
+        }
+        kbHeightRef.current = h;
+        kbScreenYRef.current = typeof sy === 'number' && sy > 0 ? sy : undefined;
+        if (!focusedRef.current) return;
+        if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = setTimeout(() => {
+          ensureVisible(focusedRef.current, h, kbScreenYRef.current, true);
+        }, 120);
+      });
+      const hideSub = Keyboard.addListener(hideEvt, () => {
+        kbHeightRef.current = 0;
+        kbScreenYRef.current = undefined;
+        pendingScrollRef.current = false;
+        restWinHRef.current = Dimensions.get('window').height;
+        if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+        if (kbOverlapRef.current !== 0) {
+          kbOverlapRef.current = 0;
+          setKbOverlap(0);
+        }
+      });
+      return () => {
+        showSub.remove();
+        hideSub.remove();
+        if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+        if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      };
+    }, [isHorizontal, ensureVisible]);
+
+    const bridge = useMemo<ScrollKBBridge>(() => ({
+      registerFocus: (inputNode: any) => {
+        if (blurTimerRef.current) {
+          clearTimeout(blurTimerRef.current);
+          blurTimerRef.current = null;
+        }
+        focusedRef.current = inputNode;
+        if (kbHeightRef.current > 0) {
+          if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+          scrollTimerRef.current = setTimeout(() => {
+            ensureVisible(inputNode, kbHeightRef.current, kbScreenYRef.current, true);
+          }, 120);
+        }
+      },
+      registerBlur: (inputNode: any) => {
+        if (blurTimerRef.current) clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = setTimeout(() => {
+          if (focusedRef.current === inputNode) focusedRef.current = null;
+        }, 120);
+      },
+    }), [ensureVisible]);
+
+    const mappedStyle = isDark ? mapStyle(style, true) : style;
+    const baseContent = isDark ? mapStyle(contentContainerStyle, true) : contentContainerStyle;
+    const resolvedContent = useMemo(() => {
+      if (isHorizontal || kbOverlap <= 0) return baseContent;
+      const flat = StyleSheet.flatten(baseContent) as Record<string, any> | undefined;
+      const basePadBottom = typeof flat?.paddingBottom === 'number'
+        ? flat.paddingBottom
+        : typeof flat?.paddingVertical === 'number'
+          ? flat.paddingVertical
+          : typeof flat?.padding === 'number'
+            ? flat.padding
+            : 0;
+      return [baseContent, { paddingBottom: basePadBottom + kbOverlap }];
+    }, [isHorizontal, kbOverlap, baseContent]);
+
+    const handleScroll = useCallback((e: any) => {
+      offsetRef.current = e?.nativeEvent?.contentOffset?.y ?? 0;
+      onScroll?.(e);
+    }, [onScroll]);
+
+    const handleLayout = useCallback((e: any) => {
+      viewHeightRef.current = e?.nativeEvent?.layout?.height ?? 0;
+      onLayout?.(e);
+    }, [onLayout]);
+
+    const handleContentSizeChange = useCallback((w: number, h: number) => {
+      contentHeightRef.current = h;
+      if (kbOverlapRef.current === 0) {
+        baseContentHeightRef.current = h;
+      }
+      if (pendingScrollRef.current && focusedRef.current && kbHeightRef.current > 0) {
+        pendingScrollRef.current = false;
+        if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+        scrollTimerRef.current = setTimeout(() => {
+          ensureVisible(focusedRef.current, kbHeightRef.current, kbScreenYRef.current, false);
+        }, 16);
+      }
+      onContentSizeChange?.(w, h);
+    }, [onContentSizeChange, ensureVisible]);
+
+    const el = (
       <RNScrollView
-        ref={ref}
+        ref={setRefs}
         {...rest}
-        style={mapStyle(style, true)}
-        contentContainerStyle={mapStyle(contentContainerStyle, true)}
-      />
+        style={mappedStyle}
+        contentContainerStyle={resolvedContent}
+        onScroll={isHorizontal ? onScroll : handleScroll}
+        onLayout={isHorizontal ? onLayout : handleLayout}
+        onContentSizeChange={isHorizontal ? onContentSizeChange : handleContentSizeChange}
+        scrollEventThrottle={isHorizontal ? scrollEventThrottle : (scrollEventThrottle ?? 16)}
+      >
+        {children}
+      </RNScrollView>
     );
+
+    // Horizontal ScrollViews keep forwarding TextInputs to their parent vertical ScrollView
+    if (isHorizontal) return el;
+    return <ScrollKBCtx.Provider value={bridge}>{el}</ScrollKBCtx.Provider>;
   }),
   { Context: RNScrollView.Context },
 ) as typeof RNScrollView;
@@ -484,10 +764,18 @@ export const SafeAreaView = forwardRef<any, SafeAreaViewProps>(function ThemedSa
 
 export const TextInput = Object.assign(
   forwardRef<any, TextInputProps>(function ThemedTextInput(
-    { style, placeholderTextColor, cursorColor, selectionColor, ...rest },
+    { style, placeholderTextColor, cursorColor, selectionColor, onFocus, onBlur, ...rest },
     ref,
   ) {
     const { isDark, textScale, colors } = usePreferences();
+    const kbBridge = useContext(ScrollKBCtx);
+    const inputRef = useRef<any>(null);
+
+    const setRefs = useCallback((node: any) => {
+      inputRef.current = node;
+      assignRef(ref, node);
+    }, [ref]);
+
     const mappedStyle = mapStyle(style, isDark, textScale);
     const flat = (textScale !== 1 || isDark) && style ? (StyleSheet.flatten(style) as Record<string, any> | undefined) : undefined;
     const needsDefaultFont = textScale !== 1 && !(typeof flat?.fontSize === 'number' && Number.isFinite(flat.fontSize));
@@ -495,8 +783,16 @@ export const TextInput = Object.assign(
 
     return (
       <RNTextInput
-        ref={ref}
+        ref={setRefs}
         {...rest}
+        onFocus={(e) => {
+          kbBridge?.registerFocus(inputRef.current);
+          onFocus?.(e);
+        }}
+        onBlur={(e) => {
+          kbBridge?.registerBlur(inputRef.current);
+          onBlur?.(e);
+        }}
         style={[isDark && !flat?.color ? { color: colors.ink } : null, finalStyle]}
         placeholderTextColor={
           placeholderTextColor

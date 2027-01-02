@@ -13,6 +13,7 @@ import { CountryItem } from '@/lib/api';
 import { font, lux } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { useBottomSheetMotion } from '@/lib/ModuleUI';
+import { sheetCurve } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { AnimatedView, FlatList, Ionicons, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
@@ -38,7 +39,7 @@ function PickerShell({
           <Pressable style={StyleSheet.absoluteFill} onPress={dismiss} />
         </Animated.View>
         <AnimatedView style={[st.sheet, sheetStyle]}>
-          <View style={st.headBand} collapsable={false} {...panHandlers}>
+          <View style={[st.headBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
             <View style={st.handle} />
             <View style={st.headRow}>
               <View style={{ flex: 1, minWidth: 0 }}>

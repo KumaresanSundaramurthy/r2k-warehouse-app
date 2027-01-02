@@ -20,6 +20,7 @@ import {
   FilterPill, FilterSectionLabel, FilterSheet, ModuleEmptyState, SearchFilterRow,
   moduleStyles as ms, statusPillTone,
 } from '@/lib/ModuleUI';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { FlatList, Ionicons, Pressable, View } from '@/lib/ThemeUI';
@@ -252,9 +253,9 @@ const st = StyleSheet.create({
   pill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
   pillTxt: { fontFamily: font.bold, fontSize: 9.5 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  delBtn: { width: 44, height: 46, borderRadius: 13, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 44, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
   revertBtn: {
-    flex: 1, height: 46, borderRadius: 13,
+    flex: 1, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.amberTint, borderWidth: 1, borderColor: '#F2DDA8',
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
   },

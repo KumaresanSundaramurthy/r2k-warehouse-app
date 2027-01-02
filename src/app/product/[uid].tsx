@@ -5,7 +5,7 @@ import {
   ActivityIndicator, Alert, KeyboardAvoidingView, Platform, StyleSheet,
 } from 'react-native';
 
-import { ApiError, getVariantStock, stockAdjust } from '@/lib/api';
+import { ApiError, getStockPage, getVariantStock, stockAdjust } from '@/lib/api';
 import { app, fmtNum, txt } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
 import { ProcessingOverlay } from '@/lib/BrandLoader';
@@ -30,21 +30,26 @@ export default function ProductDetail() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const totalQty = variants.reduce((s, v) => s + Number(v.AvailableQuantity ?? v.Quantity ?? 0), 0);
+  // The item's own stock (null until known); variant rows alone do not cover items without variants
+  const [totalQty, setTotalQty] = useState<number | null>(null);
 
   const loadVariants = useCallback(async () => {
     if (!session) return;
     setLoading(true);
     try {
-      const v = await getVariantStock(session, productUID);
+      const [v, stock] = await Promise.all([
+        getVariantStock(session, productUID).catch(() => []),
+        getStockPage(session, 1, { ProductUID: [productUID] }, 1),
+      ]);
       setVariants(v);
-      if (v.length && selected === undefined) setSelected(Number(v[0].VariantUID ?? undefined));
+      setTotalQty(stock.rows.length ? Number(stock.rows[0].AvailableQuantity ?? 0) : null);
+      if (v.length) setSelected((prev) => prev ?? Number(v[0].VariantUID));
     } catch {
       setVariants([]);
     } finally {
       setLoading(false);
     }
-  }, [session, productUID, selected]);
+  }, [session, productUID]);
 
   useEffect(() => { loadVariants(); }, [loadVariants]);
 
@@ -53,8 +58,8 @@ export default function ProductDetail() {
     if (!q || q <= 0) { Alert.alert('Enter a quantity', 'Quantity must be greater than zero.'); return; }
     const row = variants.find(v => Number(v.VariantUID ?? undefined) === selected) || variants[0];
     if (mode === 'OUT') {
-      const have = Number(row?.AvailableQuantity ?? row?.Quantity ?? totalQty);
-      if (q > have) { Alert.alert('Not enough stock', `Only ${fmtNum(have)} available.`); return; }
+      const have = row ? Number(row.AvailableQty ?? 0) : totalQty;
+      if (have !== null && q > have) { Alert.alert('Not enough stock', `Only ${fmtNum(have)} available.`); return; }
     }
     if (!session) return;
     setSaving(true);
@@ -93,21 +98,21 @@ export default function ProductDetail() {
                   <T style={st.totalLbl}>Total available</T>
                   {loading
                     ? <ActivityIndicator size="small" color={app.coral} />
-                    : <T style={[st.totalVal, { color: totalQty <= 0 ? app.red : app.green }]}>{fmtNum(totalQty)}</T>}
+                    : <T style={[st.totalVal, { color: (totalQty ?? 0) <= 0 ? app.red : app.green }]}>{totalQty === null ? '—' : fmtNum(totalQty)}</T>}
                 </View>
               </Card>
             </Reveal>
 
             {/* variants */}
-            {variants.length > 1 && (
+            {variants.length > 0 && (
               <Reveal delay={80}>
                 <Card style={st.variants}>
                   <T style={txt.overline as any}>Variants</T>
                   {variants.map((v, i) => {
                     const vu = Number(v.VariantUID ?? undefined);
-                    const q = Number(v.AvailableQuantity ?? v.Quantity ?? 0);
+                    const q = Number(v.AvailableQty ?? 0);
                     const on = selected === vu;
-                    const label = [v.VariantName, v.SizeName, v.ColourName].filter(Boolean).join(' / ') || `Option ${i + 1}`;
+                    const label = [v.BrandName, v.SizeName].filter(Boolean).join(' / ') || `Option ${i + 1}`;
                     return (
                       <Pressable key={String(vu ?? i)} onPress={() => { setSelected(vu); Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); }} style={[st.variant, on && st.variantOn]}>
                         <T style={[st.variantName, on && { color: app.ink }]}>{label}</T>

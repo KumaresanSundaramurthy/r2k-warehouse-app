@@ -1,6 +1,6 @@
 # R2K One (React Native / Expo)
 
-Native Android companion for the R2K ERP (unified mobile app).
+Native Android companion for R2K One (unified mobile app).
 
 Talks directly to the NestJS API (`r2k-enterprises-services`); no PHP in the loop.
 

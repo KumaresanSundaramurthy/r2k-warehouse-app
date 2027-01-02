@@ -4,7 +4,7 @@
  */
 import * as Haptics from 'expo-haptics';
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Switch,
+import { ActivityIndicator, Modal, StyleSheet, Switch,
 } from 'react-native';
 
 import {
@@ -13,7 +13,7 @@ import {
   getGroupsForDropdown, getNextCustomerNumber, getNextVendorNumber, getStatesOfCountry,
   saveCustomer, saveVendor,
 } from '@/lib/api';
-import { font, lux } from '@/lib/appTheme';
+import { font, lux, toDecimalText } from '@/lib/appTheme';
 import { FormField, FormRow, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import {
   BankRow, ExistingAttachment, PartyAttachmentsSection, PartyBankSection,
@@ -37,6 +37,7 @@ export function PartyFormSheet({
   cloneMode = false,
   onClose,
   onSaved,
+  pageMode = false,
 }: {
   visible: boolean;
   role: 'customer' | 'vendor';
@@ -46,6 +47,7 @@ export function PartyFormSheet({
   cloneMode?: boolean;
   onClose: () => void;
   onSaved: () => void;
+  pageMode?: boolean;
 }) {
   const isCust = role === 'customer';
   const toast = useToast();
@@ -117,6 +119,7 @@ export function PartyFormSheet({
   const [creditLimit, setCreditLimit] = useState('');
   const [creditDays, setCreditDays] = useState('30');
   const [discountPct, setDiscountPct] = useState('0');
+  const [discDropOpen, setDiscDropOpen] = useState(false);
 
   /* Section 4 — Billing Address */
   const [bLine1, setBLine1] = useState('');
@@ -305,11 +308,11 @@ export function PartyFormSheet({
       setPan(String(d.PANNumber ?? ''));
       setCompany(String(d.CompanyName ?? ''));
 
-      setOpenBal(cloneMode ? '' : String(d.OpeningBalance ?? d.DebitCreditAmount ?? ''));
+      setOpenBal(cloneMode ? '' : toDecimalText(d.OpeningBalance ?? d.DebitCreditAmount, Number(session.GenSettings?.DecimalPoints ?? 2)));
       setBalType((d.OpeningBalType ?? d.DebitCreditType ?? (isCust ? 'Debit' : 'Credit')) === 'Credit' ? 'Credit' : 'Debit');
-      setCreditLimit(String(d.CreditLimit ?? ''));
+      setCreditLimit(toDecimalText(d.CreditLimit, Number(session.GenSettings?.DecimalPoints ?? 2)));
       setCreditDays(String(d.CreditPeriod ?? '30'));
-      setDiscountPct(String(d.DiscountPercent ?? '0'));
+      setDiscountPct(toDecimalText(d.DiscountPercent ?? 0, 0));
 
       setBLine1(String(b.Line1 ?? ''));
       setBLine2(String(b.Line2 ?? ''));
@@ -525,6 +528,7 @@ export function PartyFormSheet({
   return (
     <MasterFormSheet
       visible={visible}
+      pageMode={pageMode}
       title={`${cloneMode ? 'Clone' : isEdit ? 'Edit' : 'New'} ${isCust ? 'Customer' : 'Vendor'}`}
       subtitle={cloneMode ? 'Review copied details and save as new' : isEdit ? 'Update profile & address details' : `Create a ${role} profile`}
       icon={isCust ? 'person-outline' : 'storefront-outline'}
@@ -737,19 +741,36 @@ export function PartyFormSheet({
               <FormField label="CREDIT LIMIT" value={creditLimit} onChangeText={setCreditLimit} placeholder="0" prefix="₹" keyboardType="decimal-pad" flex={1.15} />
               <FormField label="CREDIT PERIOD" value={creditDays} onChangeText={setCreditDays} placeholder="30" suffix="days" keyboardType="number-pad" flex={0.95} />
             </FormRow>
-            <View style={{ gap: 6 }}>
-              <FormField label="DEFAULT DISCOUNT" value={discountPct} onChangeText={setDiscountPct} placeholder="0" suffix="%" keyboardType="decimal-pad" />
-              <View style={st.discPresetRow}>
-                {['0', '5', '10', '15'].map((pct) => {
-                  const on = Number(discountPct || '0') === Number(pct);
-                  return (
-                    <Pressable key={pct} onPress={() => setDiscountPct(pct)} style={[st.discPill, on && st.discPillOn]}>
-                      <T style={[st.discPillTxt, on && st.discPillTxtOn]}>{pct}%</T>
-                    </Pressable>
-                  );
-                })}
+            <View style={st.discRow}>
+              <FormField label="DEFAULT DISCOUNT" value={discountPct} onChangeText={setDiscountPct} placeholder="0" keyboardType="decimal-pad" flex={4} />
+              <View style={st.discDropWrap}>
+                <T style={st.discDropLbl}>%</T>
+                <Pressable onPress={() => setDiscDropOpen(true)} style={st.discDropBtn}>
+                  <T style={st.discDropVal}>{discountPct || '0'}%</T>
+                  <Ionicons name="chevron-down" size={11} color={lux.inkSoft} />
+                </Pressable>
               </View>
             </View>
+
+            <Modal visible={discDropOpen} transparent animationType="fade" onRequestClose={() => setDiscDropOpen(false)}>
+              <Pressable style={st.discBackdrop} onPress={() => setDiscDropOpen(false)}>
+                <View style={st.discDropCard}>
+                  {(['0', '5', '10', '15'] as const).map((pct) => {
+                    const on = Number(discountPct || '0') === Number(pct);
+                    return (
+                      <Pressable
+                        key={pct}
+                        onPress={() => { setDiscountPct(pct); setDiscDropOpen(false); }}
+                        style={[st.discDropItem, on && st.discDropItemOn]}
+                      >
+                        <T style={[st.discDropItemTxt, on && st.discDropItemTxtOn]}>{pct}%</T>
+                        {on && <Ionicons name="checkmark" size={15} color={lux.emerald} />}
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </Pressable>
+            </Modal>
           </>
         )}
       </FormSectionCard>
@@ -1167,19 +1188,24 @@ const st = StyleSheet.create({
   balTabTxtCollect: { fontFamily: font.bold, color: lux.amber },
   balTabTxtPay: { fontFamily: font.bold, color: lux.emeraldDeep },
   termsDivider: { height: 1, backgroundColor: '#ECF0ED', marginVertical: 2 },
-  discPresetRow: { flexDirection: 'row', gap: 7 },
-  discPill: {
-    flex: 1,
-    alignItems: 'center',
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: '#F3F6F4',
-    borderWidth: 1,
-    borderColor: '#DCE5DE',
+  discRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 8 },
+  discDropWrap: { flex: 1, gap: 4 },
+  discDropLbl: { fontFamily: font.bold, fontSize: 10, letterSpacing: 0.65, color: '#566A60' },
+  discDropBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between',
+    height: 44, paddingHorizontal: 10, borderRadius: 12,
+    backgroundColor: lux.white, borderWidth: 1, borderColor: '#DDE6E0',
   },
-  discPillOn: { backgroundColor: lux.emerald, borderColor: lux.emerald },
-  discPillTxt: { fontFamily: font.semi, fontSize: 11.5, color: lux.inkSoft },
-  discPillTxtOn: { color: '#FFFFFF' },
+  discDropVal: { fontFamily: font.semi, fontSize: 13, color: lux.ink },
+  discBackdrop: { flex: 1, backgroundColor: 'rgba(13,27,21,0.38)', justifyContent: 'center', alignItems: 'center' },
+  discDropCard: {
+    width: 180, backgroundColor: lux.white, borderRadius: 16,
+    borderWidth: 1, borderColor: '#E1EAE4', overflow: 'hidden',
+  },
+  discDropItem: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingVertical: 14 },
+  discDropItemOn: { backgroundColor: lux.sageTint },
+  discDropItemTxt: { fontFamily: font.semi, fontSize: 14, color: lux.inkSoft },
+  discDropItemTxtOn: { fontFamily: font.bold, color: lux.emeraldDeep },
 
   samePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999, backgroundColor: lux.white, borderWidth: 1, borderColor: '#CED8D1' },
   samePillOn: { backgroundColor: lux.emerald, borderColor: lux.emerald },

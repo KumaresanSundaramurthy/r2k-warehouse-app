@@ -3,7 +3,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Animated, Easing, Image, KeyboardAvoidingView, Platform, StyleSheet,
+  ActivityIndicator, Alert, Animated, Dimensions, Easing, Image, Keyboard, KeyboardAvoidingView, Linking, Platform, StyleSheet,
 } from 'react-native';
 
 import {
@@ -13,6 +13,7 @@ import {
 import { font, greeting } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
 import { ProcessingOverlay } from '@/lib/BrandLoader';
+import { canSaveLogin, forgetSavedLogin, getSavedAccount, readSavedLogin, saveLogin } from '@/lib/savedLogin';
 import { T } from '@/lib/T';
 import { AnimatedView, Ionicons, KEEP_WHITE, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
@@ -23,9 +24,9 @@ const RAINBOW_BRAND: { ch: string; color: string }[] = [
   { ch: '2', color: '#22B8CF' },
   { ch: 'K', color: '#4C82FB' },
   { ch: ' ', color: 'transparent' },
-  { ch: 'E', color: '#9C5CFF' },
-  { ch: 'R', color: '#EC4899' },
-  { ch: 'P', color: '#FFA928' },
+  { ch: 'O', color: '#9C5CFF' },
+  { ch: 'n', color: '#EC4899' },
+  { ch: 'e', color: '#FFA928' },
 ];
 
 const RAINBOW_LINE = ['#22C59B', '#22B8CF', '#4C82FB', '#9C5CFF', '#EC4899', '#FFA928'] as const;
@@ -62,16 +63,16 @@ const lux = {
 };
 
 /**
- * R2K ERP sign-in — quiet-luxury mobile identity for shop owners.
+ * R2K One sign-in — quiet-luxury mobile identity for shop owners.
  * Flow mirrors the web ERP: identify -> (Email OTP | Password) -> session.
  */
 export default function Login() {
   const { establish } = useAuth();
 
   const [step, setStep] = useState<Step>('user');
-  const [method, setMethod] = useState<Method>('otp');
-  const [twoStepOrg, setTwoStepOrg] = useState(false);
+  const [method, setMethod] = useState<Method>('password');
   const [orgLogo, setOrgLogo] = useState('');
+  const [supportEmail, setSupportEmail] = useState('');
 
   const [identifier, setIdentifier] = useState('');
   const [user, setUser] = useState<IdentifiedUser | null>(null);
@@ -82,14 +83,49 @@ export default function Login() {
   const [otp, setOtp] = useState('');
   const [cooldown, setCooldown] = useState(0);
 
-  const [busy, setBusy] = useState<'' | 'identify' | 'password' | 'sendOtp' | 'verifyOtp'>('');
+  const [busy, setBusy] = useState<'' | 'identify' | 'password' | 'sendOtp' | 'verifyOtp' | 'saved'>('');
   const [error, setError] = useState('');
   const [step2Error, setStep2Error] = useState('');
+  const [savedAccount, setSavedAccount] = useState<string | null>(null);
 
   const heroFade = useRef(new Animated.Value(0)).current;
   const sheetRise = useRef(new Animated.Value(28)).current;
   const sheetFade = useRef(new Animated.Value(0)).current;
   const stepFade = useRef(new Animated.Value(1)).current;
+
+  /* Scroll back smoothly on the short Login card when the keyboard dismisses.
+   * When the keyboard opens, measure real space against the resting (pre-resize) height:
+   * if the Username/Password card fits above the keyboard, lock scrollEnabled so neither
+   * Android OS nor accidental drag moves the screen. */
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const restWinHRef = useRef(Dimensions.get('window').height);
+  const [lockLoginScroll, setLockLoginScroll] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const kbH = e?.endCoordinates?.height ?? 0;
+      const kbTop = e?.endCoordinates?.screenY ?? 0;
+      const visibleH = kbTop > 0 ? kbTop : (restWinHRef.current - kbH);
+      // On standard phones (e.g. Samsung S24 ~850px), visibleH above keyboard is ~500px+.
+      // Only lock on Username step (fits easily) or tall screens where Verify/Password fits too.
+      const fits = step === 'user' ? visibleH >= 460 : visibleH >= 560;
+      setLockLoginScroll(fits);
+      if (fits) {
+        scrollRef.current?.scrollTo({ y: 0, animated: false });
+      }
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      restWinHRef.current = Dimensions.get('window').height;
+      setLockLoginScroll(false);
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [step]);
 
   useEffect(() => {
     Animated.parallel([
@@ -102,10 +138,14 @@ export default function Login() {
   useEffect(() => {
     getLoginConfig()
       .then(c => {
-        setTwoStepOrg(c.twoStepLogin);
         setOrgLogo(c.orgLogo);
+        setSupportEmail(c.supportEmail);
       })
       .catch(() => { /* password path works without config */ });
+  }, []);
+
+  useEffect(() => {
+    if (canSaveLogin()) getSavedAccount().then(setSavedAccount);
   }, []);
 
   useEffect(() => {
@@ -113,6 +153,12 @@ export default function Login() {
     const t = setTimeout(() => setCooldown(c => c - 1), 1000);
     return () => clearTimeout(t);
   }, [cooldown]);
+
+  const emailSupport = () => {
+    const body = `Username or Email: ${identifier.trim()}\nPlatform: Mobile\nIssue: `;
+    const url = `mailto:${supportEmail}?subject=${encodeURIComponent('Login Help - R2K One')}&body=${encodeURIComponent(body)}`;
+    Linking.openURL(url).catch(() => {});
+  };
 
   const swapStep = (fn: () => void) => {
     Animated.sequence([
@@ -147,6 +193,7 @@ export default function Login() {
     try {
       const found = await identify(id);
       setUser(found);
+      setMethod('password');
       setPassword('');
       setOtp('');
       setOtpSent(false);
@@ -178,12 +225,81 @@ export default function Login() {
     setBusy('password');
     setStep2Error('');
     try {
-      await finish(await loginWithPassword(user.loginToken, password));
+      const r = await loginWithPassword(user.loginToken, password);
+      // Asked before finish(): signing in leaves this screen
+      if (r.token) await offerToSave(identifier.trim(), password);
+      await finish(r);
     } catch (e) {
       fail(setStep2Error, e instanceof ApiError ? e.message : 'Sign in failed.');
     } finally {
       setBusy('');
     }
+  };
+
+  /** After a correct password, ask once per sign-in whether to keep it behind the fingerprint. */
+  const offerToSave = async (id: string, pw: string): Promise<void> => {
+    if (!canSaveLogin()) return;
+    const saved = await getSavedAccount();
+    if (saved?.toLowerCase() === id.toLowerCase()) return;
+
+    const yes = await new Promise<boolean>(resolve => {
+      Alert.alert(
+        'Enable fingerprint sign-in?',
+        'Your username and password will be saved on this phone. Any fingerprint registered on this phone can then open this account.',
+        [
+          { text: 'Not now', style: 'cancel', onPress: () => resolve(false) },
+          { text: 'Enable', onPress: () => resolve(true) },
+        ],
+        { cancelable: false },
+      );
+    });
+    if (!yes) return;
+
+    try {
+      await saveLogin(id, pw);
+    } catch {
+      Alert.alert('Not saved', 'Fingerprint sign-in was not enabled. You can enable it at your next password sign-in.');
+    }
+  };
+
+  const onSavedLogin = async () => {
+    setError('');
+    let saved: Awaited<ReturnType<typeof readSavedLogin>>;
+    try {
+      saved = await readSavedLogin();
+    } catch {
+      return; // prompt cancelled or failed: the saved login stays
+    }
+    if (!saved) {
+      setSavedAccount(null);
+      fail(setError, 'Your fingerprints changed on this phone. Sign in with your password once.');
+      return;
+    }
+
+    setBusy('saved');
+    let passwordSent = false;
+    try {
+      const found = await identify(saved.identifier);
+      passwordSent = true;
+      const r = await loginWithPassword(found.loginToken, saved.password);
+      if (r.nextStep === 'FORCE_PASSWORD_CHANGE') await removeSavedLogin();
+      await finish(r);
+    } catch (e) {
+      // A rejected password must not be retried, or the account gets locked
+      if (passwordSent && e instanceof ApiError && (e.status === 401 || e.status === 400)) {
+        await removeSavedLogin();
+        fail(setError, `${e.message} The saved login was removed.`);
+      } else {
+        fail(setError, e instanceof ApiError ? e.message : 'Sign in failed.');
+      }
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const removeSavedLogin = async () => {
+    await forgetSavedLogin();
+    setSavedAccount(null);
   };
 
   const onSendOtp = async () => {
@@ -232,69 +348,76 @@ export default function Login() {
       <View style={st.glowTopRight} pointerEvents="none" />
       <View style={st.glowLeft} pointerEvents="none" />
 
+      {/* Fixed top brand header: logo + R2K One + rainbow horizontal rule */}
+      <SafeAreaView edges={['top']} style={st.fixedBrandSafe}>
+        <Animated.View style={[st.fixedBrand, { opacity: heroFade }]}>
+          <View style={st.brandRow}>
+            <View style={st.brandLeft}>
+              <View style={st.brandLogoWrap}>
+                <Image
+                  source={R2K_MARK}
+                  style={st.brandLogo}
+                  resizeMode="contain"
+                  accessibilityLabel="R2K One logo"
+                />
+              </View>
+              <View style={st.brandTextCol}>
+                <T style={st.brandNameRow} accessibilityLabel="R2K One">
+                  {RAINBOW_BRAND.map((item, idx) => (
+                    <T
+                      key={`${item.ch}-${idx}`}
+                      style={[st.brandNameChar, { color: item.color }]}
+                    >
+                      {item.ch}
+                    </T>
+                  ))}
+                </T>
+                <T style={st.brandCompany} numberOfLines={1}>
+                  Rishika 2K Enterprises
+                </T>
+              </View>
+            </View>
+          </View>
+
+          <LinearGradient
+            colors={[...RAINBOW_LINE]}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={st.heroRainbowRule}
+          />
+        </Animated.View>
+      </SafeAreaView>
+
+      {/* Only content below the rainbow rule scrolls on field focus / keyboard */}
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         style={st.flex}
       >
         <ScrollView
+          ref={scrollRef}
+          style={st.flex}
           contentContainerStyle={st.scrollContent}
+          scrollEnabled={!lockLoginScroll}
           keyboardShouldPersistTaps="always"
           bounces={false}
           showsVerticalScrollIndicator={false}
         >
-          {/* Editorial deep-emerald hero */}
-          <SafeAreaView edges={['top']} style={st.heroSafe}>
-            <Animated.View style={[st.hero, { opacity: heroFade }]}>
-              <View style={st.brandRow}>
-                <View style={st.brandLeft}>
-                  <View style={st.brandLogoWrap}>
-                    <Image
-                      source={R2K_MARK}
-                      style={st.brandLogo}
-                      resizeMode="contain"
-                      accessibilityLabel="R2K ERP logo"
-                    />
-                  </View>
-                  <View style={st.brandTextCol}>
-                    <T style={st.brandNameRow} accessibilityLabel="R2K ERP">
-                      {RAINBOW_BRAND.map((item, idx) => (
-                        <T
-                          key={`${item.ch}-${idx}`}
-                          style={[st.brandNameChar, { color: item.color }]}
-                        >
-                          {item.ch}
-                        </T>
-                      ))}
-                    </T>
-                    <T style={st.brandCompany} numberOfLines={1}>
-                      Rishika 2K Enterprises
-                    </T>
-                  </View>
-                </View>
-              </View>
-
-              <LinearGradient
-                colors={[...RAINBOW_LINE]}
-                start={{ x: 0, y: 0.5 }}
-                end={{ x: 1, y: 0.5 }}
-                style={st.heroRainbowRule}
-              />
-
-              <View style={st.heroCopy}>
-                <T style={st.greeting}>{greeting()}</T>
-                <T style={st.headline}>
-                  {step === 'verify' && twoStepOrg ? 'Verify access.' : 'Welcome back.'}
-                </T>
-                <T style={st.subtitle}>
-                  {step === 'user'
-                    ? 'Manage billing, stock, and cashflow in one place.'
-                    : firstName
-                      ? `Hi ${firstName}, complete this step to open your workspace.`
-                      : 'Complete this step to open your workspace.'}
-                </T>
-              </View>
-            </Animated.View>
-          </SafeAreaView>
+          {/* Editorial greeting copy */}
+          <Animated.View style={[st.heroCopyWrap, { opacity: heroFade }]}>
+            <View style={st.heroCopy}>
+              <T style={st.greeting}>{greeting()}</T>
+              <T style={st.headline}>
+                {step === 'verify' ? 'Verify access.' : 'Welcome back.'}
+              </T>
+              <T style={st.subtitle}>
+                {step === 'user'
+                  ? 'Manage billing, stock, and cashflow in one place.'
+                  : firstName
+                    ? `Hi ${firstName}, complete this step to open your workspace.`
+                    : 'Complete this step to open your workspace.'}
+              </T>
+            </View>
+          </Animated.View>
 
           {/* Curved warm-ivory sign-in sheet */}
           <AnimatedView
@@ -309,9 +432,7 @@ export default function Login() {
                 <T style={st.sheetSub}>
                   {step === 'user'
                     ? 'Enter your account to continue'
-                    : twoStepOrg
-                      ? 'Choose email OTP or your password'
-                      : 'Enter your password to open R2K ERP'}
+                    : 'Use your password or an email OTP'}
                 </T>
 
                 {step === 'user' ? (
@@ -326,6 +447,7 @@ export default function Login() {
                       placeholder="owner@rishikaenterprises.in"
                       leading="person-outline"
                       keyboardType="email-address"
+                      autofill="username"
                       onSubmit={onContinue}
                     />
                     <AlertBanner text={error} />
@@ -336,6 +458,57 @@ export default function Login() {
                       disabled={!identifier.trim()}
                       onPress={onContinue}
                     />
+                    {!!savedAccount && (
+                      <View style={st.bioSection}>
+                        <View style={st.bioOrRow}>
+                          <View style={st.bioOrLine} />
+                          <T style={st.bioOrTxt}>OR QUICK SIGN IN</T>
+                          <View style={st.bioOrLine} />
+                        </View>
+
+                        <View style={st.bioCard}>
+                          <Pressable
+                            onPress={onSavedLogin}
+                            style={({ pressed }) => [st.bioMain, pressed && { opacity: 0.78 }]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`Sign in with fingerprint as ${savedAccount}`}
+                          >
+                            <View style={st.bioIconRing}>
+                              <Ionicons name="finger-print-outline" size={24} color={lux.emerald} />
+                            </View>
+                            <View style={st.bioTextCol}>
+                              <T style={st.bioTitle}>Fingerprint sign in</T>
+                              <T style={st.bioUser} numberOfLines={1}>@{savedAccount}</T>
+                            </View>
+                            <Ionicons name="chevron-forward" size={16} color={lux.emerald} />
+                          </Pressable>
+
+                          <View style={st.bioSepV} />
+
+                          <Pressable
+                            onPress={removeSavedLogin}
+                            style={({ pressed }) => [st.bioRemoveBtn, pressed && { opacity: 0.65 }]}
+                            hitSlop={6}
+                            accessibilityRole="button"
+                            accessibilityLabel="Remove saved login"
+                          >
+                            <Ionicons name="close" size={17} color={lux.inkMuted} />
+                          </Pressable>
+                        </View>
+                      </View>
+                    )}
+                    <Pressable
+                      onPress={() => router.push('/signup' as never)}
+                      style={st.signupRow}
+                      accessibilityRole="link"
+                    >
+                      <T style={st.signupTxt}>New to R2K One? <T style={st.signupLink}>Create an account</T></T>
+                    </Pressable>
+                    {!!supportEmail && (
+                      <Pressable onPress={emailSupport} style={st.helpRow} accessibilityRole="link">
+                        <T style={st.signupTxt}>Can't sign in? <T style={st.signupLink}>Email Support</T></T>
+                      </Pressable>
+                    )}
                   </>
                 ) : user && (
                   <>
@@ -365,30 +538,28 @@ export default function Login() {
                       </Pressable>
                     </View>
 
-                    {twoStepOrg && (
-                      <View style={st.segWrap}>
-                        <SegTab
-                          label="Email OTP"
-                          icon="mail-outline"
-                          active={method === 'otp'}
-                          onPress={() => {
-                            setMethod('otp');
-                            setStep2Error('');
-                          }}
-                        />
-                        <SegTab
-                          label="Password"
-                          icon="lock-closed-outline"
-                          active={method === 'password'}
-                          onPress={() => {
-                            setMethod('password');
-                            setStep2Error('');
-                          }}
-                        />
-                      </View>
-                    )}
+                    <View style={st.segWrap}>
+                      <SegTab
+                        label="Email OTP"
+                        icon="mail-outline"
+                        active={method === 'otp'}
+                        onPress={() => {
+                          setMethod('otp');
+                          setStep2Error('');
+                        }}
+                      />
+                      <SegTab
+                        label="Password"
+                        icon="lock-closed-outline"
+                        active={method === 'password'}
+                        onPress={() => {
+                          setMethod('password');
+                          setStep2Error('');
+                        }}
+                      />
+                    </View>
 
-                    {(!twoStepOrg || method === 'password') ? (
+                    {method === 'password' ? (
                       <>
                         <FieldLabel text="PASSWORD" />
                         <LuxField
@@ -400,6 +571,7 @@ export default function Login() {
                           placeholder="Enter your password"
                           leading="lock-closed-outline"
                           secure={!showPw}
+                          autofill="current-password"
                           trailing={showPw ? 'eye-outline' : 'eye-off-outline'}
                           onTrailing={() => setShowPw(v => !v)}
                           trailingLabel={showPw ? 'Hide password' : 'Show password'}
@@ -503,6 +675,7 @@ function LuxField(p: {
   trailingLabel?: string;
   keyboardType?: 'default' | 'email-address';
   onSubmit?: () => void;
+  autofill?: 'username' | 'current-password';
 }) {
   const [focus, setFocus] = useState(false);
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
@@ -524,6 +697,9 @@ function LuxField(p: {
         placeholder={p.placeholder}
         placeholderTextColor={lux.inkFaint}
         secureTextEntry={p.secure}
+        autoComplete={p.autofill}
+        textContentType={p.autofill === 'username' ? 'username' : p.autofill ? 'password' : undefined}
+        importantForAutofill={p.autofill ? 'yes' : 'auto'}
         keyboardType={p.keyboardType ?? 'default'}
         autoCapitalize="none"
         autoCorrect={false}
@@ -695,8 +871,9 @@ const st = StyleSheet.create({
     backgroundColor: 'rgba(200, 169, 107, 0.06)',
   },
 
-  heroSafe: { paddingHorizontal: 24 },
-  hero: { paddingTop: 14, paddingBottom: 34 },
+  fixedBrandSafe: { paddingHorizontal: 24, zIndex: 10 },
+  fixedBrand: { paddingTop: 14, paddingBottom: 4 },
+  heroCopyWrap: { paddingHorizontal: 24, paddingTop: 28, paddingBottom: 30 },
 
   brandRow: {
     flexDirection: 'row',
@@ -769,8 +946,8 @@ const st = StyleSheet.create({
     height: 2,
     borderRadius: 2,
     opacity: 0.72,
-    marginTop: 22,
-    marginBottom: 34,
+    marginTop: 20,
+    marginBottom: 0,
   },
 
   heroCopy: { paddingRight: 16 },
@@ -1008,6 +1185,65 @@ const st = StyleSheet.create({
     letterSpacing: 0.2,
   },
   ctaIcon: { position: 'absolute', right: 18 },
+
+  bioSection: { marginTop: 22, marginBottom: 4, gap: 14 },
+  bioOrRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  bioOrLine: { flex: 1, height: 1, backgroundColor: lux.line },
+  bioOrTxt: {
+    fontFamily: font.bold,
+    fontSize: 10,
+    letterSpacing: 1.0,
+    color: lux.inkFaint,
+  },
+  bioCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: lux.white,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: 'rgba(15, 81, 50, 0.16)',
+    shadowColor: '#111D17',
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 2,
+    overflow: 'hidden',
+  },
+  bioMain: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 11,
+    paddingLeft: 12,
+    paddingRight: 10,
+  },
+  bioIconRing: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    backgroundColor: lux.emeraldTint,
+    borderWidth: 1,
+    borderColor: 'rgba(15, 81, 50, 0.18)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  bioTextCol: { flex: 1, minWidth: 0, gap: 1 },
+  bioTitle: { fontFamily: font.bold, fontSize: 13.5, color: lux.ink },
+  bioUser: { fontFamily: font.med, fontSize: 12, color: lux.emerald },
+  bioSepV: { width: 1, height: 34, backgroundColor: lux.line },
+  bioRemoveBtn: {
+    width: 44,
+    height: 66,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+
+  signupRow: { alignItems: 'center', paddingVertical: 14, marginTop: 6 },
+  helpRow: { alignItems: 'center', paddingBottom: 12 },
+  signupTxt: { fontFamily: font.med, fontSize: 13.5, color: lux.inkMuted },
+  signupLink: { fontFamily: font.bold, color: lux.emerald },
 
   footer: {
     flexDirection: 'row',

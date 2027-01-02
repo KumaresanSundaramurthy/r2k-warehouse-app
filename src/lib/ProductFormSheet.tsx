@@ -1,24 +1,20 @@
-/**
- * Upgraded Sectioned Add / Edit / Clone Form Sheet for Products.
- * Reuses `FormSectionCard`, `PartyAttachmentsSection` (max 3 images / 3 MB),
- * `LocationPickerSheet` (searchable Category / Brand / Unit pickers), and `Toast`.
- */
 import * as Haptics from 'expo-haptics';
 import React, { useEffect, useState } from 'react';
 import { StyleSheet } from 'react-native';
 
 import {
   ApiError, LocalUploadFile, ProductDetailData, ProductDropdowns, Session,
-  getProductDropdowns, saveProduct,
+  getGeneralSettingsData, getProductDropdowns, saveProduct,
+  InvoiceProduct,
 } from '@/lib/api';
-import { font, lux } from '@/lib/appTheme';
+import { font, lux, toDecimalText } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { FormField, FormRow, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import { ExistingAttachment, PartyAttachmentsSection } from '@/lib/PartyBankAndAttach';
 import { LocationPickerSheet } from '@/lib/PartyFormPickers';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
-import { Ionicons, Pressable, ScrollView, View } from '@/lib/ThemeUI';
+import { Ionicons, Pressable, View } from '@/lib/ThemeUI';
 
 export function ProductFormSheet({
   visible,
@@ -26,6 +22,7 @@ export function ProductFormSheet({
   editUID,
   editData,
   cloneMode = false,
+  pageMode = false,
   onClose,
   onSaved,
 }: {
@@ -34,10 +31,13 @@ export function ProductFormSheet({
   editUID?: number;
   editData?: ProductDetailData | null;
   cloneMode?: boolean;
+  pageMode?: boolean;
   onClose: () => void;
-  onSaved: () => void;
+  /** created: the new item as the transaction forms need it (only after adding a product) */
+  onSaved: (created?: InvoiceProduct) => void;
 }) {
   const toast = useToast();
+  const decimals = Number(session.GenSettings?.DecimalPoints ?? 2);
   const isEdit = !cloneMode && !!(editUID && editUID > 0);
   const prefill = (isEdit || cloneMode) && editData?.Data;
   const [drops, setDrops] = useState<ProductDropdowns | null>(null);
@@ -62,14 +62,11 @@ export function ProductFormSheet({
   const [lowAlert, setLowAlert] = useState('');
   const [desc, setDesc] = useState('');
 
-  /* Photos & Attachments */
   const [existingAttach, setExistingAttach] = useState<ExistingAttachment[]>([]);
   const [delAttachUIDs, setDelAttachUIDs] = useState<number[]>([]);
   const [pendingAttach, setPendingAttach] = useState<LocalUploadFile[]>([]);
 
-  /* Searchable pickers */
-  const [picker, setPicker] = useState<null | 'cat' | 'brand' | 'unit'>(null);
-
+  const [picker, setPicker] = useState<null | 'cat' | 'brand' | 'unit' | 'gst'>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -78,31 +75,33 @@ export function ProductFormSheet({
     let alive = true;
     setError('');
     setLoadingDrops(true);
-    getProductDropdowns(session)
-      .then((res) => {
+    Promise.all([
+      getProductDropdowns(session),
+      getGeneralSettingsData(session).then((s) => s.prod).catch((): Record<string, any> => ({})),
+    ])
+      .then(([res, ps]) => {
         if (!alive) return;
         setDrops(res);
         if (prefill && editData?.Data) {
           const d = editData.Data;
           setItemName(cloneMode ? `${String(d.ItemName ?? '').trim()} (Copy)` : String(d.ItemName ?? ''));
           setProductType(String(d.ProductType ?? 'Product') === 'Service' ? 'Service' : 'Product');
-          setSellingPrice(String(d.SellingPrice ?? ''));
+          setSellingPrice(toDecimalText(d.SellingPrice, decimals));
           setSellingTaxOpt(Number(d.SellingPriceProductTaxUID ?? d.SellingProductTaxUID ?? d.ProductTaxUID ?? 1) || 1);
-          setPurchasePrice(String(d.PurchasePrice ?? ''));
+          setPurchasePrice(toDecimalText(d.PurchasePrice, decimals));
           setPurchaseTaxOpt(Number(d.PurchasePriceProductTaxUID ?? 1) || 1);
-          setMrp(String(d.MRP ?? ''));
+          setMrp(toDecimalText(d.MRP, decimals));
           setTaxUID(Number(d.TaxDetailsUID ?? res.taxDetails[0]?.TaxDetailsUID ?? 0));
           setUnitUID(Number(d.PrimaryUnitUID ?? res.primaryUnit[0]?.PrimaryUnitUID ?? 0));
-          setCatUID(Number(d.CategoryUID ?? res.categories[0]?.CategoryUID ?? 0));
+          setCatUID(Number(d.CategoryUID ?? 0));
           setBrandUID(Number(d.BrandUID ?? 0) || 0);
           setDiscOptUID(Number(d.DiscountTypeUID ?? res.discType[0]?.DiscountTypeUID ?? 1));
-          setDiscountVal(Number(d.Discount ?? 0) > 0 ? String(d.Discount) : '');
+          setDiscountVal(Number(d.Discount ?? 0) > 0 ? toDecimalText(d.Discount, 0) : '');
           setHsn(String(d.HSNSACCode ?? d.HSNCode ?? ''));
           setPartNo(String(d.PartNumber ?? ''));
-          setLowAlert(String(d.LowStockAlertAt ?? ''));
+          setLowAlert(toDecimalText(d.LowStockAlertAt, 0));
           setDesc(String(d.Description ?? ''));
           setOpeningQty('');
-
           const atts = !cloneMode && Array.isArray(editData.Attachments) ? editData.Attachments : [];
           setExistingAttach(
             atts
@@ -117,14 +116,19 @@ export function ProductFormSheet({
           setDelAttachUIDs([]);
           setPendingAttach([]);
         } else {
-          setItemName(''); setProductType('Product'); setSellingPrice(''); setSellingTaxOpt(1);
-          setPurchasePrice(''); setPurchaseTaxOpt(1); setMrp(''); setDiscountVal('');
+          /* New product — type, discount type, tax mode and GST come from Product Settings.
+             Category and Unit stay empty. */
+          const defType = res.prodType.find((t) => Number(t.ProductTypeUID) === Number(ps.DefaultProductTypeUID));
+          const defTaxOpt = Number(ps.DefaultProductTaxUID) || 1;
+          setItemName(''); setProductType(defType?.Name === 'Service' ? 'Service' : 'Product');
+          setSellingPrice(''); setSellingTaxOpt(defTaxOpt);
+          setPurchasePrice(''); setPurchaseTaxOpt(defTaxOpt); setMrp(''); setDiscountVal('');
           setHsn(''); setPartNo(''); setOpeningQty(''); setLowAlert(''); setDesc('');
-          setTaxUID(Number(res.taxDetails[0]?.TaxDetailsUID ?? 0));
-          setUnitUID(Number(res.primaryUnit[0]?.PrimaryUnitUID ?? 0));
-          setCatUID(Number(res.categories[0]?.CategoryUID ?? 0));
+          setTaxUID(Number(ps.DefaultTaxDetailUID) || 0);
+          setUnitUID(0);
+          setCatUID(0);
           setBrandUID(0);
-          setDiscOptUID(Number(res.discType[0]?.DiscountTypeUID ?? 1));
+          setDiscOptUID(Number(ps.DefaultDiscountTypeUID) || Number(res.discType[0]?.DiscountTypeUID ?? 1));
           setExistingAttach([]); setDelAttachUIDs([]); setPendingAttach([]);
         }
       })
@@ -136,6 +140,7 @@ export function ProductFormSheet({
   const catName = String((drops?.categories ?? []).find((c) => Number(c.CategoryUID ?? c.id) === catUID)?.Name ?? (drops?.categories ?? []).find((c) => Number(c.CategoryUID ?? c.id) === catUID)?.CategoryName ?? '');
   const brandName = String((drops?.brands ?? []).find((b) => Number(b.BrandUID ?? b.id) === brandUID)?.Name ?? (drops?.brands ?? []).find((b) => Number(b.BrandUID ?? b.id) === brandUID)?.BrandName ?? '');
   const unitName = String((drops?.primaryUnit ?? []).find((u) => Number(u.PrimaryUnitUID ?? u.id) === unitUID)?.ShortName ?? (drops?.primaryUnit ?? []).find((u) => Number(u.PrimaryUnitUID ?? u.id) === unitUID)?.Name ?? '');
+  const taxName = String((drops?.taxDetails ?? []).find((tx) => Number(tx.TaxDetailsUID ?? tx.id) === taxUID)?.TaxName ?? '');
 
   const handleSave = async () => {
     if (saving) return;
@@ -170,11 +175,11 @@ export function ProductFormSheet({
 
     setSaving(true);
     try {
-      await saveProduct(session, payload, isEdit ? editUID : undefined, pendingAttach);
+      const res = await saveProduct(session, payload, isEdit ? editUID : undefined, pendingAttach);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       const verb = cloneMode ? 'cloned' : isEdit ? 'updated' : 'created';
       toast.success(`Product "${itemName.trim()}" ${verb} successfully.`);
-      onSaved();
+      onSaved(res?.Product as InvoiceProduct | undefined);
       onClose();
     } catch (e: any) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
@@ -189,6 +194,7 @@ export function ProductFormSheet({
   return (
     <MasterFormSheet
       visible={visible}
+      pageMode={pageMode}
       title={`${cloneMode ? 'Clone' : isEdit ? 'Edit' : 'New'} Product`}
       subtitle={cloneMode ? 'Review copied item & save as new' : isEdit ? 'Update catalog item details' : 'Add a product or service'}
       icon="pricetag-outline"
@@ -231,8 +237,17 @@ export function ProductFormSheet({
             </FormRow>
           </FormSectionCard>
 
-          {/* 2. Pricing & Tax */}
-          <FormSectionCard title="Pricing & Tax" subtitle="Sale/buy rates, GST slab & discount" icon="cash-outline" iconBg={lux.amberTint} iconColor={lux.amber}>
+          {/* 2. Pricing & Tax — includes Primary Unit */}
+          <FormSectionCard title="Pricing & Tax" subtitle="Sale/buy rates, unit, GST & discount" icon="cash-outline" iconBg={lux.amberTint} iconColor={lux.amber}>
+            {/* Primary Unit — moved here, no default on new product */}
+            <View style={{ gap: 4 }}>
+              <T style={st.lbl}>PRIMARY UNIT <T style={{ color: lux.red }}>*</T></T>
+              <Pressable onPress={() => setPicker('unit')} style={st.pickerBtn}>
+                <T style={[st.pickerTxt, !unitName && { color: lux.inkSoft }]} numberOfLines={1}>{unitName || 'Select unit'}</T>
+                <Ionicons name="chevron-down" size={14} color={lux.inkMuted} />
+              </Pressable>
+            </View>
+
             <FormRow>
               <FormField label="SELLING PRICE" value={sellingPrice} onChangeText={setSellingPrice} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" required flex={1.2} />
               <View style={{ flex: 0.9, gap: 4 }}>
@@ -247,6 +262,7 @@ export function ProductFormSheet({
                 </View>
               </View>
             </FormRow>
+
             <FormRow>
               <FormField label="PURCHASE PRICE" value={purchasePrice} onChangeText={setPurchasePrice} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" flex={1.2} />
               <View style={{ flex: 0.9, gap: 4 }}>
@@ -261,50 +277,43 @@ export function ProductFormSheet({
                 </View>
               </View>
             </FormRow>
+
+            {/* MRP and GST Rate side by side */}
             <FormRow>
               <FormField label="MRP" value={mrp} onChangeText={setMrp} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" flex={1} />
-              <FormField label="DISCOUNT" value={discountVal} onChangeText={setDiscountVal} placeholder="0" keyboardType="decimal-pad" flex={1} />
+              <View style={{ flex: 1, gap: 4 }}>
+                <T style={st.lbl}>GST RATE <T style={{ color: lux.red }}>*</T></T>
+                <Pressable onPress={() => setPicker('gst')} style={st.pickerBtn}>
+                  <T style={[st.pickerTxt, !taxName && { color: lux.inkSoft }]} numberOfLines={1}>{taxName || 'Select GST'}</T>
+                  <Ionicons name="chevron-down" size={14} color={lux.inkMuted} />
+                </Pressable>
+              </View>
             </FormRow>
 
-            {(drops?.discType ?? []).length > 0 && (
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.chipRow}>
-                {(drops?.discType ?? []).map((dt) => {
-                  const id = Number(dt.DiscountTypeUID ?? dt.id ?? 0);
-                  const on = discOptUID === id;
-                  return (
-                    <Pressable key={id} onPress={() => setDiscOptUID(id)} style={[st.chip, on && st.chipOn]}>
-                      <T style={[st.chipTxt, on && st.chipTxtOn]}>{String(dt.Name || dt.TypeName || id)}</T>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            )}
-
-            <View style={{ gap: 5 }}>
-              <T style={st.lbl}>GST RATE <T style={{ color: lux.red }}>*</T></T>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={st.chipRow}>
-                {(drops?.taxDetails ?? []).map((tx) => {
-                  const id = Number(tx.TaxDetailsUID ?? tx.id ?? 0);
-                  const on = taxUID === id;
-                  return (
-                    <Pressable key={id} onPress={() => setTaxUID(id)} style={[st.chip, on && st.chipOn]}>
-                      <T style={[st.chipTxt, on && st.chipTxtOn]}>{tx.TaxName || `${tx.Percentage ?? 0}%`}</T>
-                    </Pressable>
-                  );
-                })}
-              </ScrollView>
-            </View>
+            {/* Discount value + type in one row */}
+            <FormRow>
+              <FormField label="DISCOUNT" value={discountVal} onChangeText={setDiscountVal} placeholder="0" keyboardType="decimal-pad" flex={1.2} />
+              {(drops?.discType ?? []).length > 0 && (
+                <View style={{ flex: 0.9, gap: 4 }}>
+                  <T style={st.lbl}>TYPE</T>
+                  <View style={st.seg}>
+                    {(drops?.discType ?? []).map((dt) => {
+                      const id = Number(dt.DiscountTypeUID ?? dt.id ?? 0);
+                      const on = discOptUID === id;
+                      return (
+                        <Pressable key={id} onPress={() => setDiscOptUID(id)} style={[st.segBtn, on && st.segBtnOn]}>
+                          <T style={[st.segTxt, on && st.segTxtOn]}>{String(dt.Name || dt.TypeName || id)}</T>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              )}
+            </FormRow>
           </FormSectionCard>
 
           {/* 3. Stock & Identifiers */}
-          <FormSectionCard title="Stock & Identifiers" subtitle="Unit, SKU, HSN & reorder alert" icon="barcode-outline" iconBg={lux.slateTint} iconColor={lux.slate}>
-            <View style={{ gap: 4 }}>
-              <T style={st.lbl}>PRIMARY UNIT <T style={{ color: lux.red }}>*</T></T>
-              <Pressable onPress={() => setPicker('unit')} style={st.pickerBtn}>
-                <T style={[st.pickerTxt, !unitName && { color: lux.inkSoft }]} numberOfLines={1}>{unitName || 'Select unit'}</T>
-                <Ionicons name="chevron-down" size={14} color={lux.inkMuted} />
-              </Pressable>
-            </View>
+          <FormSectionCard title="Stock & Identifiers" subtitle="SKU, HSN & reorder alert" icon="barcode-outline" iconBg={lux.slateTint} iconColor={lux.slate}>
             <FormRow>
               <FormField label="HSN / SAC" value={hsn} onChangeText={setHsn} placeholder="HSN code" flex={1} />
               <FormField label="PART NO. / SKU" value={partNo} onChangeText={setPartNo} placeholder="SKU" flex={1} />
@@ -327,8 +336,8 @@ export function ProductFormSheet({
             onRemovePending={(idx) => setPendingAttach((prev) => prev.filter((_, i) => i !== idx))}
           />
 
-          {/* 5. Description */}
-          <FormSectionCard title="Description & Notes" subtitle="Optional item specification" icon="document-text-outline" iconBg="#F5EDF0" iconColor="#9D174D" collapsible defaultExpanded={!!desc}>
+          {/* 5. Description — not collapsible to avoid keyboard layout bug */}
+          <FormSectionCard title="Description & Notes" subtitle="Optional item specification" icon="document-text-outline" iconBg="#F5EDF0" iconColor="#9D174D">
             <FormField label="DESCRIPTION" value={desc} onChangeText={setDesc} placeholder="Optional item notes…" multiline />
           </FormSectionCard>
 
@@ -363,6 +372,16 @@ export function ProductFormSheet({
             onSelect={(it) => setUnitUID(it.id)}
             onClose={() => setPicker(null)}
           />
+          <LocationPickerSheet
+            visible={picker === 'gst'}
+            title="Select GST Rate"
+            placeholder="Search GST rate…"
+            items={(drops?.taxDetails ?? []).map((tx) => ({ id: Number(tx.TaxDetailsUID ?? tx.id ?? 0), name: String(tx.TaxName || `${tx.Percentage ?? 0}%`) })).filter((x) => x.id > 0 && x.name)}
+            selectedName={taxName}
+            loading={false}
+            onSelect={(it) => setTaxUID(it.id)}
+            onClose={() => setPicker(null)}
+          />
         </>
       )}
     </MasterFormSheet>
@@ -385,9 +404,4 @@ const st = StyleSheet.create({
     flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6,
   },
   pickerTxt: { flex: 1, fontFamily: font.semi, fontSize: 13.5, color: lux.ink },
-  chipRow: { gap: 7, paddingRight: 16 },
-  chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: '#F3F6F4', borderWidth: 1, borderColor: '#DCE5DE' },
-  chipOn: { backgroundColor: lux.sageTint, borderColor: lux.emerald, borderWidth: 1.5 },
-  chipTxt: { fontFamily: font.semi, fontSize: 12, color: lux.inkSoft },
-  chipTxtOn: { fontFamily: font.bold, color: lux.emeraldDeep },
 });

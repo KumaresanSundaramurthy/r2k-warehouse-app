@@ -1,7 +1,7 @@
 import { Stack, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, RefreshControl, StyleSheet,
+  ActivityIndicator, Alert, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
@@ -22,6 +22,7 @@ import {
 } from '@/lib/ModuleUI';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { CreditNotesTab } from '@/lib/CreditNotesTab';
+import { ExportFormat, ExportSheet, exportListData } from '@/lib/exportClient';
 import { T } from '@/lib/T';
 import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
 import { FlatList, Ionicons, KEEP_DARK, KEEP_GOLD, Pressable, View } from '@/lib/ThemeUI';
@@ -77,7 +78,10 @@ export default function InvoicesScreen() {
   const canCreate = access.canAction('create');
   const canEdit = access.canAction('edit');
   const canDelete = access.canAction('delete');
+  const canExport = access.canAction('export');
   const canCreditNotes = access.canTab('creditnotes');
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<ExportFormat | null>(null);
   const [mainTab, setMainTab] = useState<'invoices' | 'creditnotes'>('invoices');
   const [cnTotal, setCnTotal] = useState(0);
   const [booted, setBooted] = useState(false);
@@ -302,6 +306,27 @@ export default function InvoicesScreen() {
     setRange(next);
   };
 
+  const handleExport = async (format: ExportFormat) => {
+    if (!session || exporting) return;
+    setExporting(format);
+    try {
+      const result = await exportListData({
+        moduleUID: MOD_UID.Invoices,
+        type: format,
+        fileBaseName: 'Invoices',
+        orgId: session.Org.OrgUID,
+        userId: session.User.UserUID,
+        branchId: session.Org.BranchUID || 1,
+        filter: filter as Record<string, unknown>,
+      });
+      if (!result.cancelled) setExportOpen(false);
+    } catch (e: any) {
+      Alert.alert('Export failed', e?.message ?? 'Could not export invoices.');
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const quickDatePresets: DatePreset[] = ['this_month', 'previous_month', 'last_30_days', 'current_fy', 'this_year'];
 
   return (
@@ -313,10 +338,31 @@ export default function InvoicesScreen() {
         subtitle={mainTab === 'creditnotes'
           ? `${cnTotal} credit ${cnTotal === 1 ? 'note' : 'notes'}`
           : `${!booted || (loading && rows.length === 0) ? 'Loading…' : `${total} ${total === 1 ? 'bill' : 'bills'}`}  ·  ${range.label}`}
-        actionLabel={mainTab === 'invoices' && canCreate ? 'New' : undefined}
-        actionIcon="add"
-        onAction={mainTab === 'invoices' && canCreate ? () => router.push('/modules/invoices/new' as any) : undefined}
-        actionAccessibilityLabel="New invoice"
+        right={mainTab === 'invoices' ? (
+          <View style={st.hdrRight}>
+            {canExport && (
+              <Pressable
+                onPress={() => setExportOpen(true)}
+                style={({ pressed }) => [st.hdrExportBtn, pressed && { opacity: 0.8 }]}
+                accessibilityRole="button"
+                accessibilityLabel="Export invoices"
+              >
+                <Ionicons name="download-outline" size={17} color={lux.gold} />
+              </Pressable>
+            )}
+            {canCreate && (
+              <Pressable
+                onPress={() => router.push('/modules/invoices/new' as any)}
+                style={({ pressed }) => [st.hdrNewBtn, pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] }]}
+                accessibilityRole="button"
+                accessibilityLabel="New invoice"
+              >
+                <Ionicons name="add" size={16} color={KEEP_DARK} />
+                <T style={st.hdrNewTxt}>New</T>
+              </Pressable>
+            )}
+          </View>
+        ) : undefined}
       />
 
       {canCreditNotes && (
@@ -600,6 +646,15 @@ export default function InvoicesScreen() {
           session={session}
         />
       )}
+
+      <ExportSheet
+        visible={exportOpen}
+        title="Export Invoices"
+        subtitle={`${total} ${total === 1 ? 'bill' : 'bills'}  ·  ${range.label}`}
+        exporting={exporting}
+        onSelect={handleExport}
+        onClose={() => setExportOpen(false)}
+      />
     </View>
   );
 }
@@ -730,6 +785,27 @@ const fmtIndianAmount = fmtIndian;
 
 const st = StyleSheet.create({
   root: { flex: 1, backgroundColor: app.canvas },
+  hdrRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  hdrExportBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(200, 169, 107, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hdrNewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: KEEP_GOLD,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  hdrNewTxt: { fontFamily: font.bold, fontSize: 13, color: KEEP_DARK },
   mainTabWrap: { paddingHorizontal: 14, paddingTop: 10, paddingBottom: 2 },
   mainTabBar: {
     flexDirection: 'row', backgroundColor: '#EAF0EC', borderRadius: 13, padding: 3,

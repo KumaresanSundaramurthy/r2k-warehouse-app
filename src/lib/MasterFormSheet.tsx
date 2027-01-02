@@ -13,8 +13,11 @@ import {
 
 import { font, lux, luxShadow } from '@/lib/appTheme';
 import { ProcessingOverlay } from '@/lib/BrandLoader';
-import { useBottomSheetMotion } from '@/lib/ModuleUI';
+import { FormFooter } from '@/lib/FormFooter';
+import { ModuleHeader, useBottomSheetMotion } from '@/lib/ModuleUI';
+import { FOOT, sheetCurve } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
+import { useKeyboardHeight } from '@/lib/useKeyboardHeight';
 import { AnimatedView, Ionicons, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
 export function MasterFormSheet({
@@ -28,6 +31,7 @@ export function MasterFormSheet({
   onClose,
   onSave,
   children,
+  pageMode = false,
 }: {
   visible: boolean;
   title: string;
@@ -39,9 +43,11 @@ export function MasterFormSheet({
   onClose: () => void;
   onSave: () => void;
   children: React.ReactNode;
+  pageMode?: boolean;
 }) {
   const { modalVisible, dismiss, panHandlers, backdropStyle, sheetStyle } = useBottomSheetMotion(visible, onClose);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const keyboard = useKeyboardHeight();
 
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
@@ -51,13 +57,48 @@ export function MasterFormSheet({
     return () => { s.remove(); h.remove(); };
   }, []);
 
+  if (pageMode) {
+    return (
+      <View style={st.pageRoot}>
+        <ModuleHeader title={title} subtitle={subtitle} badgeIcon={icon} onBack={() => { if (!saving) onClose(); }} />
+        <KeyboardAvoidingView style={st.pageKav} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+          <ScrollView style={[st.scroll, { flex: 1 }]} contentContainerStyle={st.body} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
+            {!!error && (
+              <View style={st.errBanner}>
+                <Ionicons name="alert-circle" size={16} color={lux.red} />
+                <T style={st.errTxt}>{error}</T>
+              </View>
+            )}
+            {children}
+          </ScrollView>
+          {!keyboardOpen && (
+            <FormFooter>
+              <View style={st.footRow}>
+                <Pressable onPress={onClose} disabled={saving} style={st.cancelBtn}>
+                  <T style={st.cancelTxt}>Cancel</T>
+                </Pressable>
+                <Pressable onPress={onSave} disabled={saving} style={st.saveBtn}>
+                  {saving ? <ActivityIndicator size="small" color="#FFFFFF" /> : <T style={st.saveTxt}>{saveLabel}</T>}
+                </Pressable>
+              </View>
+            </FormFooter>
+          )}
+        </KeyboardAvoidingView>
+        <ProcessingOverlay visible={saving} message="Saving changes…" />
+      </View>
+    );
+  }
+
   return (
     <Modal visible={modalVisible} transparent animationType="none" statusBarTranslucent onRequestClose={dismiss}>
-      <KeyboardAvoidingView style={st.overlay} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <KeyboardAvoidingView
+        style={[st.overlay, Platform.OS === 'android' && { paddingBottom: keyboard }]}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
         <Animated.View style={[StyleSheet.absoluteFill, st.backdrop, backdropStyle]} />
         <AnimatedView style={[st.sheet, sheetStyle]}>
           {/* Soft-Sage Header Band */}
-          <View style={st.headBand} collapsable={false} {...panHandlers}>
+          <View style={[st.headBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
             <View style={st.handleHit}>
               <View style={st.handle} />
             </View>
@@ -86,7 +127,7 @@ export function MasterFormSheet({
           </ScrollView>
 
           {!keyboardOpen && (
-            <SafeAreaView edges={['bottom']} style={st.footBand}>
+            <SafeAreaView edges={['bottom']} style={[st.footBand, sheetCurve.foot]}>
               <View style={st.footRow}>
                 <Pressable onPress={dismiss} disabled={saving} style={st.cancelBtn}>
                   <T style={st.cancelTxt}>Cancel</T>
@@ -235,6 +276,7 @@ export function FormField({
           editable={editable}
           secureTextEntry={secureTextEntry}
           multiline={multiline}
+          scrollEnabled={multiline ? false : undefined}
           maxLength={maxLength}
           style={[st.input, multiline && st.inputMulti]}
         />
@@ -254,10 +296,12 @@ export function FormSectionTitle({ title }: { title: string }) {
 }
 
 const st = StyleSheet.create({
+  pageRoot: { flex: 1, backgroundColor: '#F1F5F2' },
+  pageKav: { flex: 1 },
   overlay: { flex: 1, justifyContent: 'flex-end' },
   backdrop: { backgroundColor: 'rgba(17, 29, 23, 0.44)' },
-  sheet: { backgroundColor: '#F1F5F2', borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '92%', overflow: 'hidden' },
-  headBand: { backgroundColor: lux.sageBand, paddingHorizontal: 18, paddingTop: 4, paddingBottom: 13, borderBottomWidth: 1, borderBottomColor: lux.sageLine },
+  sheet: { backgroundColor: '#F1F5F2', borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '92%', flexShrink: 1, overflow: 'hidden' },
+  headBand: { backgroundColor: lux.sageTint, paddingHorizontal: 18, paddingTop: 4, paddingBottom: 13, borderBottomWidth: 1, borderBottomColor: lux.sageLine },
   handleHit: { width: '100%', alignItems: 'center', paddingTop: 8, paddingBottom: 10 },
   handle: { width: 42, height: 4.5, borderRadius: 3, backgroundColor: '#A9BEB1' },
   headRow: { flexDirection: 'row', alignItems: 'center', gap: 11 },
@@ -295,11 +339,11 @@ const st = StyleSheet.create({
 
   errBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 11, borderRadius: 12, backgroundColor: lux.redTint, borderWidth: 1, borderColor: 'rgba(190,18,60,0.2)' },
   errTxt: { flex: 1, fontFamily: font.semi, fontSize: 12.5, color: lux.red },
-  footBand: { backgroundColor: lux.sageBand, borderTopWidth: 1, borderTopColor: lux.sageLine },
-  footRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 14 },
-  cancelBtn: { height: 46, paddingHorizontal: 20, borderRadius: 13, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
+  footBand: { backgroundColor: lux.sageTint, borderTopWidth: 1, borderTopColor: lux.sageLine },
+  footRow: { flexDirection: 'row', gap: 10, paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
+  cancelBtn: { height: FOOT.btn, paddingHorizontal: 20, borderRadius: FOOT.radius, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
   cancelTxt: { fontFamily: font.bold, fontSize: 14, color: lux.inkSoft },
-  saveBtn: { flex: 1, height: 46, borderRadius: 13, backgroundColor: lux.emerald, alignItems: 'center', justifyContent: 'center' },
+  saveBtn: { flex: 1, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.emerald, alignItems: 'center', justifyContent: 'center' },
   saveTxt: { fontFamily: font.bold, fontSize: 14, color: '#FFFFFF' },
 
   field: { gap: 4 },

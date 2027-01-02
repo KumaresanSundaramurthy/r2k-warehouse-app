@@ -1,16 +1,21 @@
 import * as Haptics from 'expo-haptics';
-import { Stack, router } from 'expo-router';
+import { Stack, router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, KeyboardAvoidingView, Platform, StyleSheet,
+  ActivityIndicator, KeyboardAvoidingView, Platform, StyleSheet,
 } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import {
+  findCreatedProduct,
   ApiError, InvoiceCustomer, InvoiceFormData, InvoiceProduct, getInvoiceFormData, saveInvoice,
+  LocalUploadFile, TransSignature, getGeneralSettingsData, getTransSignatures,
 } from '@/lib/api';
-import { app, font } from '@/lib/appTheme';
+import { app, font, lux } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
+import { BankPicker, SignaturePicker } from '@/lib/InvoiceExtras';
+import { ExistingAttachment, PartyAttachmentsSection } from '@/lib/PartyBankAndAttach';
+import { holdCreatedProduct, takeCreatedProduct } from '@/lib/createdProductStore';
+import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
 import {
   CalendarSheet, CustomerPickerSheet, INVOICE_TONE, InvoiceDraftItem, ProductPickerSheet, Sheet,
   addDaysYmd, addressLine, avatarTone, computeInvoice, daysBetweenYmd, fmtInvoiceDate, fmtMoneySmart, fmtQty,
@@ -18,7 +23,10 @@ import {
   todayYmd,
 } from '@/lib/invoiceKit';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { BarcodeScannerSheet } from '@/lib/BarcodeScannerSheet';
 import { ModuleHeader } from '@/lib/ModuleUI';
+import { FormFooter } from '@/lib/FormFooter';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { Ionicons, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
@@ -66,7 +74,6 @@ function itemFromProduct(p: InvoiceProduct, key: string): InvoiceDraftItem {
 /** Invoice create / edit form — matches the approved New Invoice mockups. */
 export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
   const { session } = useAuth();
-  const insets = useSafeAreaInsets();
   const isEdit = transUID > 0;
 
   /* server data */
@@ -96,12 +103,22 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
   const [placeOfSupply, setPlaceOfSupply] = useState<{ code: string; name: string }>({ code: '', name: '' });
   const [dispatchFrom, setDispatchFrom] = useState('');
   const [signatureUID, setSignatureUID] = useState(0);
+  const [signatures, setSignatures] = useState<TransSignature[] | null>(null);
+  const [signatureError, setSignatureError] = useState('');
+  const signaturePicked = useRef(false);
+  const [bankUID, setBankUID] = useState(0);
+  const [attached, setAttached] = useState<ExistingAttachment[]>([]);
+  const [removedAttachIDs, setRemovedAttachIDs] = useState<number[]>([]);
+  const [newFiles, setNewFiles] = useState<LocalUploadFile[]>([]);
   const [costCenterUID, setCostCenterUID] = useState(0);
   const [orgStateName, setOrgStateName] = useState('');
 
   /* ui */
   const [custPicker, setCustPicker] = useState(false);
   const [prodPicker, setProdPicker] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
+  const awaitingProduct = useRef(false);
+  const canCreateProduct = useModuleAccess(session, MOD_UID.Products).canAction('create');
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [dateSheet, setDateSheet] = useState<'invoice' | 'due' | null>(null);
   const [saving, setSaving] = useState<null | 'save' | 'draft'>(null);
@@ -164,6 +181,14 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
         });
         setDispatchFrom(String(inv.DispatchFrom ?? dispatch?.OrgAddressUID ?? ''));
         setSignatureUID(Number(inv.SignatureUID ?? 0) || 0);
+        setAttached((d.InvAttachments ?? []).map((a) => ({
+          uid: Number(a.AttachUID),
+          url: String(a.Url ?? ''),
+          name: String(a.FileName ?? 'File'),
+          size: Number(a.FileSize ?? 0),
+          mime: String(a.FileType ?? ''),
+        })));
+        setRemovedAttachIDs([]);
         setCostCenterUID(Number(inv.CostCenterUID ?? 0) || 0);
         const its: InvoiceDraftItem[] = (d.InvItems ?? []).map((it, idx) => ({
           key: `e-${it.TransProdUID ?? idx}-${it.ProductUID ?? idx}`,
@@ -215,6 +240,30 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
 
   useEffect(() => { load(); }, [load]);
 
+  const loadSignatures = useCallback(() => {
+    if (!session) return;
+    setSignatureError('');
+    getTransSignatures(session)
+      .then(setSignatures)
+      .catch((e: any) => setSignatureError(e instanceof ApiError ? e.message : 'Could not load signatures.'));
+  }, [session]);
+
+  useEffect(() => { loadSignatures(); }, [loadSignatures]);
+
+  /* A new invoice starts with the default signature and the default terms, as on the web */
+  useEffect(() => {
+    if (transUID || loading || !signatures || signaturePicked.current) return;
+    const def = signatures.find((s) => Number(s.IsDefault) === 1);
+    if (def) setSignatureUID(Number(def.SignatureUID));
+  }, [transUID, loading, signatures]);
+
+  useEffect(() => {
+    if (transUID || !session) return;
+    getGeneralSettingsData(session)
+      .then((d) => setTerms((prev) => prev || String(d.trans.TermsAndConditions ?? '')))
+      .catch(() => {}); // the field simply starts empty
+  }, [session, transUID]);
+
   /* ── derived data ── */
   const calc = useMemo(
     () => computeInvoice(items, { withoutGst, interState }),
@@ -261,15 +310,10 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
     return zero ? Number(zero.TaxDetailsUID) || 0 : 1;
   }, [formData]);
 
-  const bankAccountUIDFor = useCallback((paymentTypeUID: number): number | null => {
-    const banks = formData?.BankAccounts ?? [];
-    const pt = (formData?.PaymentTypes ?? []).find((p) => Number(p.PaymentTypeUID) === paymentTypeUID);
-    if (pt && Number(pt.IsCash) === 1) return null;
-    const def = banks.find((b) => Number(b.IsDefault) === 1 && Number(b.IsCash) !== 1)
-      ?? banks.find((b) => Number(b.IsCash) !== 1)
-      ?? banks.find((b) => Number(b.IsDefault) === 1);
-    return def ? Number(def.BankAccountUID) || null : null;
-  }, [formData]);
+  const banks = (formData?.BankAccounts ?? []).filter((b) => Number(b.IsCash) !== 1);
+  const selectedBankUID = bankUID || Number((banks.find((b) => Number(b.IsDefault) === 1) ?? banks[0])?.BankAccountUID ?? 0);
+  const payModeType = (formData?.PaymentTypes ?? []).find((p) => Number(p.PaymentTypeUID) === payModeUID);
+  const needsBank = !!payModeType && Number(payModeType.IsCash) !== 1;
 
   const dueNetDays = daysBetweenYmd(invoiceDate, dueDate);
   const dueRel = !dueDate
@@ -309,8 +353,8 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
     }
   };
 
-  const addProduct = (p: InvoiceProduct) => {
-    setProdPicker(false);
+  const addProduct = (p: InvoiceProduct, closePicker = true) => {
+    if (closePicker) setProdPicker(false);
     setFormError('');
     setItems((prev) => {
       const existing = prev.find((i) => i.productUID === p.id);
@@ -320,6 +364,20 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
       return [...prev, itemFromProduct(p, `n-${p.id}-${keySeq.current++}`)];
     });
   };
+
+  /* The Products page's own form, as a page; this screen stays mounted underneath */
+  const createProduct = () => {
+    holdCreatedProduct(null);
+    awaitingProduct.current = true;
+    router.push('/modules/products/new?pick=1' as any);
+  };
+
+  useFocusEffect(useCallback(() => {
+    if (!awaitingProduct.current || !session) return;
+    awaitingProduct.current = false;
+    const created = takeCreatedProduct();
+    if (created) findCreatedProduct(session, created).then(addProduct);
+  }, [session]));
 
   const patchItem = (key: string, patch: Partial<InvoiceDraftItem>) => {
     setItems((prev) => prev.map((i) => (i.key === key ? { ...i, ...patch } : i)));
@@ -400,13 +458,14 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
     }
     if (reference.trim().length > 100) return fail('Reference cannot exceed 100 characters.');
     if (notes.length > 500) return fail('Notes cannot exceed 500 characters.');
+    if (terms.length > 1000) return fail('Terms & Conditions cannot exceed 1000 characters.');
 
     const isDraft = action === 'draft';
     const paymentRows = !isDraft && received > 0
       ? [{
         paymentTypeUID: payModeUID,
         amount: round2(received),
-        bankAccountUID: bankAccountUIDFor(payModeUID),
+        bankAccountUID: needsBank ? selectedBankUID || null : null,
         paymentDate: invoiceDate,
         referenceNo: '',
         notes: '',
@@ -439,6 +498,7 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
       NetAmount: calc.total,
       Items: JSON.stringify(buildItemsPayload()),
       SignatureUID: signatureUID || 0,
+      ...(removedAttachIDs.length ? { RemovedAttachIDs: removedAttachIDs.join(',') } : {}),
       // Not editable here (the web form owns cost centres), but an edit must carry the stored value back,
       // otherwise saving from the app would clear a cost centre set on the web.
       costCenterUID: costCenterUID || 0,
@@ -451,7 +511,7 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
 
     setSaving(action);
     try {
-      await saveInvoice(session, payload, isEdit ? transUID : undefined);
+      await saveInvoice(session, payload, isEdit ? transUID : undefined, newFiles);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       if (router.canGoBack()) router.back();
       else router.replace('/modules/invoices' as any);
@@ -460,11 +520,6 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
       fail(e instanceof ApiError ? e.message : 'Could not save the invoice. Please try again.');
     }
-  };
-
-  const notifyInfo = (title: string, message: string) => {
-    if (Platform.OS === 'web') setFormError(`${title}: ${message}`);
-    else Alert.alert(title, message);
   };
 
   const customerName = customer?.name ?? 'Select customer';
@@ -650,32 +705,61 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
                 <View style={st.cntChip}>
                   <T style={st.cntTxt}>{items.length}</T>
                 </View>
-                <Pressable
-                  onPress={() => setProdPicker(true)}
-                  style={st.addBtn}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Add item"
-                >
-                  <Ionicons name="add" size={15} color={app.coral} />
-                  <T style={st.addTxt}>Add item</T>
-                </Pressable>
+                <View style={st.secActions}>
+                  <Pressable
+                    onPress={() => setScanOpen(true)}
+                    style={({ pressed }) => [st.scanChip, pressed && { opacity: 0.82 }]}
+                    hitSlop={6}
+                    accessibilityRole="button"
+                    accessibilityLabel="Scan product barcode"
+                  >
+                    <Ionicons name="scan-outline" size={14} color={lux.emeraldDeep} />
+                    <T style={st.scanChipTxt}>Scan</T>
+                  </Pressable>
+                  {canCreateProduct && (
+                    <Pressable
+                      onPress={createProduct}
+                      style={st.addBtn}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Create a new item"
+                    >
+                      <Ionicons name="add" size={15} color={app.coral} />
+                      <T style={st.addTxt}>Add item</T>
+                    </Pressable>
+                  )}
+                </View>
               </View>
 
               <View style={st.itemsWrap}>
                 {items.length === 0 ? (
-                  <Pressable
-                    onPress={() => setProdPicker(true)}
-                    style={({ pressed }) => [st.emptyItems, pressed && { opacity: 0.8 }]}
-                    accessibilityRole="button"
-                    accessibilityLabel="Add your first item"
-                  >
+                  <View style={st.emptyItems}>
                     <View style={st.emptyItemsIc}>
                       <Ionicons name="cube-outline" size={20} color={app.coralDeep} />
                     </View>
                     <T style={st.emptyItemsTitle}>No items yet</T>
-                    <T style={st.emptyItemsSub}>Search a product to add it to this invoice.</T>
-                  </Pressable>
+                    <T style={st.emptyItemsSub}>Search a product or scan its barcode to add it straight to the cart.</T>
+                    <View style={st.emptyBtnsRow}>
+                      <Pressable
+                        onPress={() => setProdPicker(true)}
+                        style={({ pressed }) => [st.emptySearchBtn, pressed && { opacity: 0.85 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Add your first item"
+                      >
+                        <Ionicons name="search-outline" size={14} color={app.coralDeep} />
+                        <T style={st.emptySearchTxt}>Search</T>
+                      </Pressable>
+                      <Pressable
+                        onPress={() => setScanOpen(true)}
+                        style={({ pressed }) => [st.emptyScanBtn, pressed && { opacity: 0.85 }]}
+                        accessibilityRole="button"
+                        accessibilityLabel="Scan barcode to add item"
+                      >
+                        <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
+                        <T style={st.emptyScanTxt}>Scan barcode</T>
+                      </Pressable>
+                    </View>
+                  </View>
                 ) : items.map((it, idx) => {
                   const line = calc.lines[idx];
                   const tone = ITEM_TONES[idx % ITEM_TONES.length];
@@ -719,15 +803,26 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
                 })}
               </View>
 
-              <Pressable
-                onPress={() => setProdPicker(true)}
-                style={({ pressed }) => [st.addRow, pressed && { opacity: 0.85 }]}
-                accessibilityRole="button"
-                accessibilityLabel="Add another item"
-              >
-                <Ionicons name="add" size={15} color={app.coralDeep} />
-                <T style={st.addRowTxt}>Add another item</T>
-              </Pressable>
+              <View style={st.addRowPair}>
+                <Pressable
+                  onPress={() => setProdPicker(true)}
+                  style={({ pressed }) => [st.addRow, { flex: 1 }, pressed && { opacity: 0.85 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Add another item"
+                >
+                  <Ionicons name="add" size={15} color={app.coralDeep} />
+                  <T style={st.addRowTxt}>Add another item</T>
+                </Pressable>
+                <Pressable
+                  onPress={() => setScanOpen(true)}
+                  style={({ pressed }) => [st.scanRowBtn, pressed && { opacity: 0.85 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="Scan product barcode"
+                >
+                  <Ionicons name="scan-outline" size={16} color="#FFFFFF" />
+                  <T style={st.scanRowTxt}>Scan</T>
+                </Pressable>
+              </View>
 
               {/* PAYMENT */}
               <View style={[st.card, { marginTop: 18 }]}>
@@ -792,6 +887,7 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
                     })}
                   </ScrollView>
                 )}
+                {needsBank && <BankPicker banks={banks} selected={selectedBankUID} onSelect={setBankUID} />}
               </View>
 
               {/* BILL SUMMARY */}
@@ -851,46 +947,67 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
                 </View>
               </View>
 
-              {/* notes */}
-              <View style={st.notes}>
-                <Ionicons name="document-text-outline" size={16} color={app.ink3} style={{ marginTop: 1 }} />
+              {/* notes and terms */}
+              <View style={st.card}>
+                <T style={st.overline}>Notes</T>
                 <TextInput
                   value={notes}
                   onChangeText={setNotes}
-                  placeholder="Add notes or terms & conditions…"
+                  placeholder="Enter notes or anything else"
                   placeholderTextColor={app.ink4}
-                  style={st.notesInput}
+                  style={st.textArea}
                   multiline
                   maxLength={500}
                   accessibilityLabel="Notes"
                 />
+                <T style={[st.overline, { marginTop: 14 }]}>Terms & conditions</T>
+                <TextInput
+                  value={terms}
+                  onChangeText={setTerms}
+                  placeholder="Payment, delivery or return terms"
+                  placeholderTextColor={app.ink4}
+                  style={[st.textArea, st.textAreaTall]}
+                  multiline
+                  maxLength={1000}
+                  accessibilityLabel="Terms and conditions"
+                />
               </View>
 
-              {/* attach files / signature */}
-              <View style={st.extraRow}>
-                <Pressable
-                  onPress={() => notifyInfo('Attach files', 'Invoice attachments can be added from the web app.')}
-                  style={({ pressed }) => [st.extraBtn, pressed && { opacity: 0.85 }]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Attach files"
-                >
-                  <Ionicons name="attach-outline" size={16} color={app.ink3} />
-                  <T style={st.extraTxt}>Attach files</T>
-                </Pressable>
-                <Pressable
-                  onPress={() => notifyInfo('Signature', signatureUID ? `Signature #${signatureUID} is set for this invoice.` : 'Invoice signatures are managed from the web app.')}
-                  style={({ pressed }) => [st.extraBtn, pressed && { opacity: 0.85 }]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Signature"
-                >
-                  <Ionicons name="pencil-outline" size={15} color={app.ink3} />
-                  <T style={st.extraTxt}>Signature</T>
-                </Pressable>
+              <View style={{ marginTop: 12 }}>
+                <PartyAttachmentsSection
+                  title="Attach Files"
+                  emptyText="Tap to attach photos or documents (max 5, 3 MB each)"
+                  maxCount={5}
+                  maxFileBytes={3 * 1024 * 1024}
+                  maxTotalBytes={15 * 1024 * 1024}
+                  allowDocuments
+                  defaultExpanded
+                  existing={attached}
+                  pending={newFiles}
+                  onRemoveExisting={(uid) => {
+                    setAttached((prev) => prev.filter((a) => a.uid !== uid));
+                    setRemovedAttachIDs((prev) => [...prev, uid]);
+                  }}
+                  onAddPending={(files) => setNewFiles((prev) => [...prev, ...files])}
+                  onRemovePending={(idx) => setNewFiles((prev) => prev.filter((_, i) => i !== idx))}
+                />
+              </View>
+
+              <View style={st.card}>
+                <T style={st.overline}>Signature</T>
+                <SignaturePicker
+                  signatures={signatures}
+                  error={signatureError}
+                  selected={signatureUID}
+                  onSelect={(uid) => { signaturePicked.current = true; setSignatureUID(uid); }}
+                  onRetry={loadSignatures}
+                />
               </View>
             </ScrollView>
 
             {/* sticky save bar */}
-            <View style={[st.saveBar, { paddingBottom: Math.max(insets.bottom, 12) + 8 }]}>
+            <FormFooter style={st.saveDock}>
+            <View style={st.saveBar}>
               <View style={{ flexShrink: 0 }}>
                 <T style={st.saveOv}>Total</T>
                 <View style={st.saveTotRow}>
@@ -924,6 +1041,7 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
                 <T style={st.saveBtnTxt}>{saving === 'save' ? 'Saving…' : (saving === 'draft' ? 'Drafting…' : saveLabel)}</T>
               </Pressable>
             </View>
+            </FormFooter>
           </KeyboardAvoidingView>
         )}
       </View>
@@ -944,6 +1062,18 @@ export function InvoiceFormScreen({ transUID = 0 }: { transUID?: number }) {
           onClose={() => setProdPicker(false)}
           onSelect={addProduct}
           session={session}
+        />
+      )}
+      {!!session && (
+        <BarcodeScannerSheet
+          visible={scanOpen}
+          session={session}
+          cartCount={items.reduce((s, it) => s + (Number(it.quantity) || 0), 0)}
+          cartTotal={calc.total}
+          priceMode="sale"
+          getItemQty={(uid) => items.find((i) => i.productUID === uid)?.quantity ?? 0}
+          onAddProduct={(p) => addProduct(p, false)}
+          onClose={() => setScanOpen(false)}
         />
       )}
       <CalendarSheet
@@ -1271,7 +1401,14 @@ const st = StyleSheet.create({
   secTitle: { fontSize: 10.5, fontFamily: font.bold, letterSpacing: 1.15, textTransform: 'uppercase', color: app.ink3 },
   cntChip: { backgroundColor: app.surfaceSunken, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 2 },
   cntTxt: { fontSize: 10, fontFamily: font.bold, color: app.ink3 },
-  addBtn: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 3 },
+  secActions: { marginLeft: 'auto', flexDirection: 'row', alignItems: 'center', gap: 10 },
+  scanChip: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 10, paddingVertical: 4.5, borderRadius: 999,
+    backgroundColor: lux.sageTint, borderWidth: 1, borderColor: lux.sageLine,
+  },
+  scanChipTxt: { fontSize: 11.5, fontFamily: font.bold, color: lux.emeraldDeep },
+  addBtn: { flexDirection: 'row', alignItems: 'center', gap: 3 },
   addTxt: { fontSize: 12.5, fontFamily: font.bold, color: app.coral },
 
   itemsWrap: { marginTop: 10, gap: 8 },
@@ -1285,6 +1422,19 @@ const st = StyleSheet.create({
   },
   emptyItemsTitle: { fontSize: 13.5, fontFamily: font.bold, color: app.ink },
   emptyItemsSub: { fontSize: 11.5, fontFamily: font.med, color: app.ink3, marginTop: 3, textAlign: 'center' },
+  emptyBtnsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 14 },
+  emptySearchBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12,
+    backgroundColor: app.coralTint, borderWidth: 1, borderColor: '#EBC9BF',
+  },
+  emptySearchTxt: { fontSize: 12, fontFamily: font.bold, color: app.coralDeep },
+  emptyScanBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    paddingHorizontal: 14, paddingVertical: 9, borderRadius: 12,
+    backgroundColor: lux.emeraldDeep,
+  },
+  emptyScanTxt: { fontSize: 12, fontFamily: font.bold, color: '#FFFFFF' },
 
   item: {
     backgroundColor: app.surface, borderRadius: 19, paddingVertical: 12, paddingHorizontal: 14,
@@ -1304,11 +1454,17 @@ const st = StyleSheet.create({
   itemAmt: { fontFamily: font.serif, fontSize: 20, color: app.ink, letterSpacing: -0.2, flexShrink: 0 },
   trashBtn: { padding: 4, marginRight: -4 },
 
+  addRowPair: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
   addRow: {
-    marginTop: 10, height: 44, borderRadius: 17, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#EBC9BF',
+    height: 44, borderRadius: 17, borderWidth: 1.5, borderStyle: 'dashed', borderColor: '#EBC9BF',
     backgroundColor: '#FEF6F3', alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 5,
   },
   addRowTxt: { fontSize: 12.5, fontFamily: font.bold, color: app.coralDeep },
+  scanRowBtn: {
+    height: 44, paddingHorizontal: 16, borderRadius: 17,
+    backgroundColor: lux.emeraldDeep, alignItems: 'center', justifyContent: 'center', flexDirection: 'row', gap: 6,
+  },
+  scanRowTxt: { fontSize: 12.5, fontFamily: font.bold, color: '#FFFFFF' },
 
   payHead: { flexDirection: 'row', alignItems: 'center' },
   payAction: { marginLeft: 'auto' },
@@ -1356,41 +1512,26 @@ const st = StyleSheet.create({
   balDot: { width: 5, height: 5, borderRadius: 3 },
   balPillTxt: { fontSize: 9.5, fontFamily: font.bold, letterSpacing: 0.1 },
 
-  notes: {
-    marginTop: 12, backgroundColor: app.surface, borderRadius: 18, borderWidth: 1, borderColor: 'rgba(238,232,223,0.7)',
-    paddingVertical: 13, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'flex-start', gap: 9,
-    shadowColor: '#2A1F1A', shadowOpacity: 0.05, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2,
+  textArea: {
+    marginTop: 8, minHeight: 76, maxHeight: 160, borderRadius: 14, borderWidth: 1, borderColor: app.line,
+    backgroundColor: app.surface, paddingHorizontal: 12, paddingVertical: 10, textAlignVertical: 'top',
+    fontSize: 13, lineHeight: 19, fontFamily: font.med, color: app.ink,
   },
-  notesInput: {
-    flex: 1, fontSize: 12.5, fontFamily: font.med, color: app.ink2, padding: 0, margin: 0,
-    minHeight: 20, maxHeight: 110, textAlignVertical: 'top',
-  },
+  textAreaTall: { minHeight: 132, maxHeight: 240 },
 
-  extraRow: { flexDirection: 'row', gap: 10, marginTop: 10 },
-  extraBtn: {
-    flex: 1, backgroundColor: app.surface, borderRadius: 16, borderWidth: 1, borderColor: 'rgba(238,232,223,0.7)',
-    paddingVertical: 11, paddingHorizontal: 13, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
-    shadowColor: '#2A1F1A', shadowOpacity: 0.05, shadowRadius: 10, shadowOffset: { width: 0, height: 3 }, elevation: 2,
-  },
-  extraTxt: { fontSize: 12, fontFamily: font.semi, color: app.ink2 },
-
-  saveBar: {
-    position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: app.surface,
-    borderTopLeftRadius: 28, borderTopRightRadius: 28, paddingTop: 14, paddingHorizontal: 16,
-    flexDirection: 'row', alignItems: 'center', gap: 10,
-    shadowColor: '#2A1F1A', shadowOpacity: 0.12, shadowRadius: 34, shadowOffset: { width: 0, height: -10 }, elevation: 18,
-  },
+  saveDock: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  saveBar: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
   saveOv: { fontSize: 9.5, fontFamily: font.bold, letterSpacing: 1, textTransform: 'uppercase', color: app.ink3 },
   saveTotRow: { flexDirection: 'row', alignItems: 'baseline', marginTop: 1 },
   saveRs: { fontFamily: font.semi, fontSize: 14, color: app.ink3, marginRight: 2 },
-  saveTot: { fontFamily: font.serif, fontSize: 27, lineHeight: 30, color: app.ink, letterSpacing: -0.4, maxWidth: 118 },
+  saveTot: { fontFamily: font.serif, fontSize: 21, lineHeight: 24, color: app.ink, letterSpacing: -0.4, maxWidth: 118 },
   draftBtn: {
-    marginLeft: 'auto', height: 48, paddingHorizontal: 13, borderRadius: 16, borderWidth: 1, borderColor: app.line,
+    marginLeft: 'auto', height: FOOT.btn, paddingHorizontal: 13, borderRadius: FOOT.radius, borderWidth: 1, borderColor: app.line,
     backgroundColor: app.surface, alignItems: 'center', justifyContent: 'center',
   },
   draftTxt: { fontSize: 12.5, fontFamily: font.bold, color: app.ink2 },
   saveBtn: {
-    height: 48, paddingLeft: 14, paddingRight: 17, borderRadius: 16, backgroundColor: app.coral,
+    height: FOOT.btn, paddingLeft: 14, paddingRight: 17, borderRadius: FOOT.radius, backgroundColor: app.coral,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
     shadowColor: app.coral, shadowOpacity: 0.34, shadowRadius: 22, shadowOffset: { width: 0, height: 10 }, elevation: 8,
   },

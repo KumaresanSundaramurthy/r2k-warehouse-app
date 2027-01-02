@@ -3,17 +3,19 @@
  * for Customer & Vendor forms (aligned with CI3 & NestJS limits:
  * max 3 images, 3 MB total, JPEG / PNG / GIF).
  */
+import * as DocumentPicker from 'expo-document-picker';
 import * as ImagePicker from 'expo-image-picker';
 import React, { useState } from 'react';
 import {
-  Alert, Image, Modal, StyleSheet,
+  Alert, Image, StyleSheet,
 } from 'react-native';
 
 import { LocalUploadFile } from '@/lib/api';
-import { font, lux, luxShadow } from '@/lib/appTheme';
+import { font, lux } from '@/lib/appTheme';
 import { FormField, FormSectionCard } from '@/lib/MasterFormSheet';
+import { FormSheet } from '@/lib/ModuleUI';
 import { T } from '@/lib/T';
-import { Ionicons, Pressable, SafeAreaView, ScrollView, View } from '@/lib/ThemeUI';
+import { Ionicons, Pressable, View } from '@/lib/ThemeUI';
 
 /* ── Types ── */
 export type BankRow = {
@@ -31,6 +33,8 @@ export type ExistingAttachment = {
   url: string;
   name: string;
   size: number;
+  /** Only needed where documents are allowed, to pick a preview */
+  mime?: string;
 };
 
 const MAX_ATTACH_COUNT = 3;
@@ -196,61 +200,48 @@ export function PartyBankSection({
         )}
       </FormSectionCard>
 
-      <Modal visible={editorOpen} transparent animationType="fade" onRequestClose={() => setEditorOpen(false)}>
-        <Pressable style={st.backdrop} onPress={() => setEditorOpen(false)}>
-          <Pressable style={st.modalCard} onPress={(e) => e.stopPropagation()}>
-            <SafeAreaView edges={['bottom']} style={{ gap: 12 }}>
-              <View style={st.modalHead}>
-                <T style={st.modalTitle}>{editIdx !== null ? 'Edit Account' : 'Add Bank / UPI'}</T>
-                <Pressable onPress={() => setEditorOpen(false)} style={st.closeBtn}>
-                  <Ionicons name="close" size={18} color={lux.ink} />
-                </Pressable>
-              </View>
+      <FormSheet
+        visible={editorOpen}
+        title={editIdx !== null ? 'Edit Account' : 'Add Bank / UPI'}
+        subtitle={type === 'UPI' ? 'UPI payment details' : 'Bank account details'}
+        icon={type === 'UPI' ? 'qr-code-outline' : 'business-outline'}
+        iconBg={type === 'UPI' ? lux.tealTint : lux.sageTint}
+        iconColor={type === 'UPI' ? lux.teal : lux.emeraldDeep}
+        onClose={() => setEditorOpen(false)}
+        onSave={handleSaveRow}
+        saveLabel={editIdx !== null ? 'Update' : 'Add Account'}
+      >
+        <View style={st.typeSeg}>
+          {(['Bank', 'UPI'] as const).map((t) => {
+            const on = type === t;
+            return (
+              <Pressable key={t} onPress={() => { setType(t); setErr(''); }} style={[st.typeBtn, on && st.typeBtnOn]}>
+                <Ionicons name={t === 'UPI' ? 'qr-code-outline' : 'business-outline'} size={14} color={on ? '#FFFFFF' : lux.inkMuted} />
+                <T style={[st.typeTxt, on && st.typeTxtOn]}>{t === 'Bank' ? 'Bank Account' : 'UPI ID'}</T>
+              </Pressable>
+            );
+          })}
+        </View>
 
-              <View style={st.typeSeg}>
-                {(['Bank', 'UPI'] as const).map((t) => {
-                  const on = type === t;
-                  return (
-                    <Pressable key={t} onPress={() => { setType(t); setErr(''); }} style={[st.typeBtn, on && st.typeBtnOn]}>
-                      <Ionicons name={t === 'UPI' ? 'qr-code-outline' : 'business-outline'} size={14} color={on ? '#FFFFFF' : lux.inkMuted} />
-                      <T style={[st.typeTxt, on && st.typeTxtOn]}>{t === 'Bank' ? 'Bank Account' : 'UPI ID'}</T>
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 340 }} contentContainerStyle={{ gap: 10 }}>
-                {!!err && (
-                  <View style={st.errBox}>
-                    <Ionicons name="alert-circle" size={14} color={lux.red} />
-                    <T style={st.errTxt}>{err}</T>
-                  </View>
-                )}
-
-                <FormField label="ACCOUNT HOLDER NAME" value={holder} onChangeText={setHolder} placeholder="e.g. Rajesh Kumar" />
-                {type === 'Bank' ? (
-                  <>
-                    <FormField label="ACCOUNT NUMBER" required value={accNumber} onChangeText={setAccNumber} placeholder="Enter account number" keyboardType="number-pad" />
-                    <FormField label="IFSC CODE" required value={ifsc} onChangeText={(v) => setIfsc(v.toUpperCase())} placeholder="SBIN0001234" autoCapitalize="characters" maxLength={11} />
-                    <FormField label="BRANCH NAME" value={branch} onChangeText={setBranch} placeholder="e.g. Anna Nagar" />
-                  </>
-                ) : (
-                  <FormField label="UPI ID" required value={upiId} onChangeText={setUpiId} placeholder="name@upi" autoCapitalize="none" />
-                )}
-              </ScrollView>
-
-              <View style={st.modalFoot}>
-                <Pressable onPress={() => setEditorOpen(false)} style={st.cancelBtn}>
-                  <T style={st.cancelTxt}>Cancel</T>
-                </Pressable>
-                <Pressable onPress={handleSaveRow} style={st.saveBtn}>
-                  <T style={st.saveTxt}>{editIdx !== null ? 'Update' : 'Add Account'}</T>
-                </Pressable>
-              </View>
-            </SafeAreaView>
-          </Pressable>
-        </Pressable>
-      </Modal>
+        <View style={st.formGap}>
+          {!!err && (
+            <View style={st.errBox}>
+              <Ionicons name="alert-circle" size={14} color={lux.red} />
+              <T style={st.errTxt}>{err}</T>
+            </View>
+          )}
+          <FormField label="ACCOUNT HOLDER NAME" value={holder} onChangeText={setHolder} placeholder="e.g. Rajesh Kumar" />
+          {type === 'Bank' ? (
+            <>
+              <FormField label="ACCOUNT NUMBER" required value={accNumber} onChangeText={setAccNumber} placeholder="Enter account number" keyboardType="number-pad" />
+              <FormField label="IFSC CODE" required value={ifsc} onChangeText={(v) => setIfsc(v.toUpperCase())} placeholder="SBIN0001234" autoCapitalize="characters" maxLength={11} />
+              <FormField label="BRANCH NAME" value={branch} onChangeText={setBranch} placeholder="e.g. Anna Nagar" />
+            </>
+          ) : (
+            <FormField label="UPI ID" required value={upiId} onChangeText={setUpiId} placeholder="name@upi" autoCapitalize="none" />
+          )}
+        </View>
+      </FormSheet>
     </>
   );
 }
@@ -262,7 +253,21 @@ export function PartyAttachmentsSection({
   onRemoveExisting,
   onAddPending,
   onRemovePending,
+  title = 'Photos & Attachments',
+  emptyText = 'Tap to attach shop photo, visiting card or document (max 3)',
+  maxCount = MAX_ATTACH_COUNT,
+  maxTotalBytes = MAX_ATTACH_BYTES,
+  maxFileBytes = maxTotalBytes,
+  allowDocuments = false,
+  defaultExpanded,
 }: {
+  title?: string;
+  emptyText?: string;
+  maxCount?: number;
+  maxTotalBytes?: number;
+  maxFileBytes?: number;
+  allowDocuments?: boolean;
+  defaultExpanded?: boolean;
   existing: ExistingAttachment[];
   pending: LocalUploadFile[];
   onRemoveExisting: (uid: number) => void;
@@ -271,11 +276,12 @@ export function PartyAttachmentsSection({
 }) {
   const totalCount = existing.length + pending.length;
   const totalBytes = existing.reduce((s, x) => s + (x.size || 0), 0) + pending.reduce((s, x) => s + (x.size || 0), 0);
-  const slotsLeft = Math.max(0, MAX_ATTACH_COUNT - totalCount);
+  const slotsLeft = Math.max(0, maxCount - totalCount);
+  const limitMb = (bytes: number) => Math.round(bytes / (1024 * 1024));
 
   const pickImages = async (fromCamera: boolean) => {
     if (slotsLeft <= 0) {
-      Alert.alert('Limit reached', `Maximum ${MAX_ATTACH_COUNT} images allowed.`);
+      Alert.alert('Limit reached', `Maximum ${maxCount} files allowed.`);
       return;
     }
     try {
@@ -303,8 +309,10 @@ export function PartyAttachmentsSection({
       for (const a of res.assets) {
         if (accepted.length >= slotsLeft) break;
         const size = Number(a.fileSize ?? 0);
-        if (size > 0 && runningBytes + size > MAX_ATTACH_BYTES) {
-          Alert.alert('Size limit', 'Total image size cannot exceed 3 MB.');
+        if (size > maxFileBytes || runningBytes + size > maxTotalBytes) {
+          Alert.alert('Size limit', maxFileBytes < maxTotalBytes
+            ? `Each file can be ${limitMb(maxFileBytes)} MB and all together ${limitMb(maxTotalBytes)} MB.`
+            : `Total image size cannot exceed ${limitMb(maxTotalBytes)} MB.`);
           break;
         }
         const rawMime = String(a.mimeType ?? '').toLowerCase();
@@ -320,23 +328,65 @@ export function PartyAttachmentsSection({
     }
   };
 
-  const openPickerMenu = () => {
-    Alert.alert('Add Image', 'Choose image source', [
-      { text: 'Take Photo', onPress: () => pickImages(true) },
-      { text: 'Choose from Gallery', onPress: () => pickImages(false) },
-      { text: 'Cancel', style: 'cancel' },
-    ]);
+  const pickDocuments = async () => {
+    if (slotsLeft <= 0) {
+      Alert.alert('Limit reached', `Maximum ${maxCount} files allowed.`);
+      return;
+    }
+    try {
+      const res = await DocumentPicker.getDocumentAsync({ copyToCacheDirectory: true, multiple: true });
+      if (res.canceled || !res.assets?.length) return;
+      const accepted: LocalUploadFile[] = [];
+      let runningBytes = totalBytes;
+      for (const a of res.assets.slice(0, slotsLeft)) {
+        const size = Number(a.size ?? 0);
+        if (size > maxFileBytes || runningBytes + size > maxTotalBytes) {
+          Alert.alert('Size limit', `Each file can be ${limitMb(maxFileBytes)} MB and all together ${limitMb(maxTotalBytes)} MB.`);
+          continue;
+        }
+        accepted.push({ uri: a.uri, name: a.name || `file_${Date.now()}`, mime: a.mimeType || 'application/octet-stream', size });
+        runningBytes += size;
+      }
+      if (accepted.length > 0) onAddPending(accepted);
+    } catch (e: any) {
+      Alert.alert('File error', e?.message ?? 'Could not select the file.');
+    }
   };
+
+  const openPickerMenu = () => {
+    Alert.alert(
+      allowDocuments ? 'Add File' : 'Add Image',
+      'Choose a source',
+      [
+        { text: 'Take Photo', onPress: () => pickImages(true) },
+        { text: allowDocuments ? 'Gallery' : 'Choose from Gallery', onPress: () => pickImages(false) },
+        allowDocuments ? { text: 'Document', onPress: pickDocuments } : { text: 'Cancel', style: 'cancel' as const },
+      ],
+      { cancelable: true },
+    );
+  };
+
+  const isImage = (mime: string | undefined, name: string) => (mime ? mime.startsWith('image/') : /\.(png|jpe?g|gif|webp)$/i.test(name));
+  const preview = (uri: string, mime: string | undefined, name: string) => (
+    isImage(mime, name) ? (
+      <Image source={{ uri }} style={st.thumb} resizeMode="cover" />
+    ) : (
+      <View style={st.docThumb}>
+        <Ionicons name="document-text-outline" size={24} color={lux.emeraldDeep} />
+        <T style={st.docThumbName} numberOfLines={2}>{name}</T>
+      </View>
+    )
+  );
 
   return (
     <FormSectionCard
-      title="Photos & Attachments"
-      subtitle={`${totalCount}/${MAX_ATTACH_COUNT} images · ${fmtBytes(totalBytes)} / 3 MB`}
+      title={title}
+      subtitle={`${totalCount}/${maxCount} ${allowDocuments ? 'files' : 'images'} · ${fmtBytes(totalBytes)} / ${limitMb(maxTotalBytes)} MB`}
       icon="images-outline"
       iconBg={lux.violetTint}
       iconColor={lux.violet}
       collapsible
-      defaultExpanded={totalCount > 0}
+      defaultExpanded={defaultExpanded ?? totalCount > 0}
       right={
         slotsLeft > 0 ? (
           <Pressable
@@ -354,13 +404,13 @@ export function PartyAttachmentsSection({
       {totalCount === 0 ? (
         <Pressable onPress={openPickerMenu} style={st.emptyDash}>
           <Ionicons name="cloud-upload-outline" size={22} color={lux.inkSoft} />
-          <T style={st.emptyDashTxt}>Tap to attach shop photo, visiting card or document (max 3)</T>
+          <T style={st.emptyDashTxt}>{emptyText}</T>
         </Pressable>
       ) : (
         <View style={st.grid}>
           {existing.map((img) => (
             <View key={`e-${img.uid}`} style={st.thumbWrap}>
-              <Image source={{ uri: img.url }} style={st.thumb} resizeMode="cover" />
+              {preview(img.url, img.mime, img.name)}
               <Pressable onPress={() => onRemoveExisting(img.uid)} style={st.thumbDel} hitSlop={6}>
                 <Ionicons name="close" size={12} color="#FFFFFF" />
               </Pressable>
@@ -368,7 +418,7 @@ export function PartyAttachmentsSection({
           ))}
           {pending.map((img, i) => (
             <View key={`p-${i}-${img.uri}`} style={st.thumbWrap}>
-              <Image source={{ uri: img.uri }} style={st.thumb} resizeMode="cover" />
+              {preview(img.uri, img.mime, img.name)}
               <View style={st.newTag}><T style={st.newTagTxt}>New</T></View>
               <Pressable onPress={() => onRemovePending(i)} style={st.thumbDel} hitSlop={6}>
                 <Ionicons name="close" size={12} color="#FFFFFF" />
@@ -417,19 +467,8 @@ const st = StyleSheet.create({
     alignItems: 'center', justifyContent: 'center',
   },
 
-  backdrop: {
-    flex: 1, backgroundColor: 'rgba(13,27,21,0.45)',
-    justifyContent: 'center', padding: 18,
-  },
-  modalCard: {
-    backgroundColor: '#FFFFFF', borderRadius: 20, padding: 16,
-    ...luxShadow,
-  },
-  modalHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  modalTitle: { fontFamily: font.serif, fontSize: 20, color: lux.ink },
-  closeBtn: { width: 32, height: 32, borderRadius: 16, backgroundColor: lux.surfaceSoft, alignItems: 'center', justifyContent: 'center' },
-
   typeSeg: { flexDirection: 'row', gap: 8 },
+  formGap: { gap: 10, marginTop: 14 },
   typeBtn: {
     flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
     height: 38, borderRadius: 11, borderWidth: 1, borderColor: lux.sageLine, backgroundColor: lux.surfaceSoft,
@@ -444,24 +483,14 @@ const st = StyleSheet.create({
   },
   errTxt: { flex: 1, fontFamily: font.med, fontSize: 12, color: lux.red },
 
-  modalFoot: { flexDirection: 'row', gap: 10, paddingTop: 4 },
-  cancelBtn: {
-    flex: 0.42, height: 44, borderRadius: 12,
-    borderWidth: 1, borderColor: lux.sageLine, alignItems: 'center', justifyContent: 'center',
-  },
-  cancelTxt: { fontFamily: font.bold, fontSize: 13.5, color: lux.inkMuted },
-  saveBtn: {
-    flex: 0.58, height: 44, borderRadius: 12,
-    backgroundColor: lux.heroMid, alignItems: 'center', justifyContent: 'center',
-  },
-  saveTxt: { fontFamily: font.bold, fontSize: 13.5, color: '#FFFFFF' },
-
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   thumbWrap: {
     width: 82, height: 82, borderRadius: 12, overflow: 'hidden',
     borderWidth: 1, borderColor: lux.line, backgroundColor: lux.surfaceSoft,
   },
   thumb: { width: '100%', height: '100%' },
+  docThumb: { width: '100%', height: '100%', alignItems: 'center', justifyContent: 'center', padding: 5, gap: 3, backgroundColor: lux.sageTint },
+  docThumbName: { fontFamily: font.med, fontSize: 8.5, color: lux.emeraldDeep, textAlign: 'center' },
   thumbDel: {
     position: 'absolute', top: 4, right: 4,
     width: 20, height: 20, borderRadius: 10,

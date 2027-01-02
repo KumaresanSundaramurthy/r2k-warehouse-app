@@ -23,7 +23,7 @@ export default function DataImportSettings() {
           <Ionicons name="laptop-outline" size={22} color={lux.emeraldDeep} />
           <View style={{ flex: 1, gap: 2 }}>
             <T style={st.noticeTitle}>Best done on Desktop Web ERP</T>
-            <T style={st.noticeSub}>Column mapping, validation preview & bulk upload run fastest on your R2K ERP browser dashboard.</T>
+            <T style={st.noticeSub}>Column mapping, validation preview & bulk upload run fastest on your R2K One browser dashboard.</T>
           </View>
         </View>
 

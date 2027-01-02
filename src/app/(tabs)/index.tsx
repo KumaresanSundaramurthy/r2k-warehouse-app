@@ -128,6 +128,9 @@ export default function Dashboard() {
   const accentGreen = isDark ? '#6EE7B7' : lux.emerald;
   const accentAmber = isDark ? '#FBBF24' : lux.amber;
   const accentRed = isDark ? '#FDA4AF' : lux.red;
+  const hasLoaded = kpis !== null || recent !== null;
+  const skelBg = isDark ? 'rgba(255,255,255,0.10)' : '#E8E4DA';
+  const heroSkelBg = 'rgba(255,255,255,0.14)';
 
   return (
     <View style={[st.root, { backgroundColor: prefColors.canvas }]}>
@@ -137,10 +140,11 @@ export default function Dashboard() {
           contentContainerStyle={st.scroll}
           refreshControl={
             <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => load(true)}
-              tintColor={accentGreen}
-              colors={[lux.emerald]}
+              refreshing={false}
+              onRefresh={() => load()}
+              tintColor="transparent"
+              colors={['transparent']}
+              progressViewOffset={-100}
             />
           }
         >
@@ -205,7 +209,10 @@ export default function Dashboard() {
                       </T>
                     </>
                   ) : (
-                    <Skeleton w={180} h={42} r={10} style={st.heroSkeleton} />
+                    <View style={{ gap: 8, marginTop: 8 }}>
+                      <Skeleton w={175} h={36} r={10} style={{ backgroundColor: heroSkelBg }} />
+                      <Skeleton w={200} h={12} r={6} style={{ backgroundColor: 'rgba(255,255,255,0.10)' }} />
+                    </View>
                   )}
                 </View>
 
@@ -267,7 +274,18 @@ export default function Dashboard() {
                   </T>
                 </View>
               ) : (
-                <Skeleton w="100%" h={64} r={12} style={st.heroSkeleton} />
+                <View style={{ gap: 10 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <Skeleton w={68} h={11} r={5} style={{ backgroundColor: 'rgba(255,255,255,0.10)' }} />
+                    <Skeleton w="48%" h={8} r={4} style={{ backgroundColor: heroSkelBg }} />
+                    <Skeleton w={56} h={11} r={5} style={{ backgroundColor: 'rgba(255,255,255,0.10)' }} />
+                  </View>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                    <Skeleton w={68} h={11} r={5} style={{ backgroundColor: 'rgba(255,255,255,0.10)' }} />
+                    <Skeleton w="38%" h={8} r={4} style={{ backgroundColor: heroSkelBg }} />
+                    <Skeleton w={56} h={11} r={5} style={{ backgroundColor: 'rgba(255,255,255,0.10)' }} />
+                  </View>
+                </View>
               )}
             </LinearGradient>
           </Reveal>
@@ -288,9 +306,13 @@ export default function Dashboard() {
                   <View style={[st.cashDot, { backgroundColor: accentGreen }]} />
                   <T style={[st.cashLabel, { color: prefColors.inkSoft }]}>To collect</T>
                 </View>
-                <T style={[st.cashAmt, { color: accentGreen }]} numberOfLines={1}>
-                  {kpis ? `₹${fmtMoney(receivable)}` : '—'}
-                </T>
+                {kpis ? (
+                  <T style={[st.cashAmt, { color: accentGreen }]} numberOfLines={1}>
+                    ₹{fmtMoney(receivable)}
+                  </T>
+                ) : (
+                  <Skeleton w={104} h={22} r={7} style={{ backgroundColor: skelBg, marginTop: 4 }} />
+                )}
                 <T style={[st.cashSub, { color: prefColors.inkMuted }]}>Customers owe you</T>
               </Pressable>
 
@@ -301,9 +323,13 @@ export default function Dashboard() {
                   <T style={[st.cashLabel, { color: prefColors.inkSoft }]}>To pay</T>
                   <View style={[st.cashDot, { backgroundColor: accentAmber }]} />
                 </View>
-                <T style={[st.cashAmt, { color: accentAmber }]} numberOfLines={1}>
-                  {kpis ? `₹${fmtMoney(payable)}` : '—'}
-                </T>
+                {kpis ? (
+                  <T style={[st.cashAmt, { color: accentAmber }]} numberOfLines={1}>
+                    ₹{fmtMoney(payable)}
+                  </T>
+                ) : (
+                  <Skeleton w={104} h={22} r={7} style={{ backgroundColor: skelBg, marginTop: 4 }} />
+                )}
                 <T style={[st.cashSub, { color: prefColors.inkMuted }]}>You owe suppliers</T>
               </Pressable>
             </View>
@@ -346,30 +372,33 @@ export default function Dashboard() {
               icon="cart-outline"
               tint={iconBg(lux.slateTint)}
               fg={isDark ? '#93C5FD' : lux.slate}
-              value={kpis ? `₹${fmtMoney(Number(kpis.TodayPurchases.total ?? 0))}` : '—'}
-              sub={kpis ? `${kpis.TodayPurchases.count} bills` : 'loading'}
+              value={kpis ? `₹${fmtMoney(Number(kpis.TodayPurchases.total ?? 0))}` : null}
+              sub={kpis ? `${kpis.TodayPurchases.count} bills` : null}
               onPress={() => router.push('/modules/purchase' as any)}
               colors={prefColors}
+              skelBg={skelBg}
             />
             <MiniPulseCard
               label="Low stock"
               icon="alert-circle-outline"
               tint={iconBg(lowStockCount && lowStockCount > 0 ? lux.redTint : lux.emeraldTint)}
               fg={lowStockCount && lowStockCount > 0 ? accentRed : accentGreen}
-              value={lowStockCount !== null ? fmtNum(lowStockCount) : '—'}
-              sub={lowStockCount && lowStockCount > 0 ? 'reorder' : 'all healthy'}
+              value={lowStockCount !== null ? fmtNum(lowStockCount) : null}
+              sub={lowStockCount !== null ? (lowStockCount > 0 ? 'reorder' : 'all healthy') : null}
               onPress={() => router.push('/modules/products' as any)}
               colors={prefColors}
+              skelBg={skelBg}
             />
             <MiniPulseCard
               label="Pending"
               icon="time-outline"
               tint={iconBg(pendingTotal && pendingTotal > 0 ? lux.amberTint : lux.surfaceSoft)}
               fg={pendingTotal && pendingTotal > 0 ? accentAmber : prefColors.inkMuted}
-              value={pendingTotal !== null ? fmtNum(pendingTotal) : '—'}
-              sub="open docs"
+              value={pendingTotal !== null ? fmtNum(pendingTotal) : null}
+              sub={pendingTotal !== null ? 'open docs' : null}
               onPress={() => router.push('/modules/invoices' as any)}
               colors={prefColors}
+              skelBg={skelBg}
             />
           </View>
 
@@ -377,7 +406,7 @@ export default function Dashboard() {
           {(() => {
             const qaItems = [
               { key: 'products', icon: 'pricetag-outline', label: 'Products', tint: iconBg(lux.emeraldTint), fg: accentGreen, perm: ['products', 'inventory'], href: '/modules/products' },
-              { key: 'moves', icon: 'swap-vertical-outline', label: 'Moves', tint: iconBg(lux.slateTint), fg: isDark ? '#93C5FD' : lux.slate, perm: ['stockmovements', 'inventory', 'products'], href: '/moves' },
+              { key: 'moves', icon: 'swap-vertical-outline', label: 'Moves', tint: iconBg(lux.slateTint), fg: isDark ? '#93C5FD' : lux.slate, perm: ['stockmovements', 'inventory', 'products'], href: '/modules/moves' },
               { key: 'customers', icon: 'people-outline', label: 'Customers', tint: iconBg(lux.tealTint), fg: isDark ? '#5EEAD4' : lux.teal, perm: ['customers'], href: '/modules/customers' },
               { key: 'payments', icon: 'card-outline', label: 'Payments', tint: iconBg(lux.amberTint), fg: accentAmber, perm: ['payments'], href: '/modules/payments' },
             ].filter((q) => canViewModule(session, q.perm));
@@ -408,20 +437,23 @@ export default function Dashboard() {
           <LuxSection
             title="Jump back in"
             action="View all"
-            onAction={() => router.push('/moves')}
+            onAction={() => router.push('/modules/moves' as any)}
             colors={prefColors}
             isDark={isDark}
           />
           <Reveal delay={110}>
             <View style={[st.recentCard, { backgroundColor: prefColors.surface, borderColor: prefColors.cardBorder }]}>
-              {!recent && !refreshing && Array.from({ length: 4 }).map((_, i) => (
+              {!recent && Array.from({ length: 4 }).map((_, i) => (
                 <View key={i} style={[st.recentSkeleton, i > 0 && [st.txDivided, { borderTopColor: prefColors.line }]]}>
-                  <Skeleton w={38} h={38} r={12} />
+                  <Skeleton w={38} h={38} r={12} style={{ backgroundColor: skelBg }} />
                   <View style={st.skelCol}>
-                    <Skeleton w="55%" h={13} />
-                    <Skeleton w="35%" h={11} />
+                    <Skeleton w="58%" h={13} r={6} style={{ backgroundColor: skelBg }} />
+                    <Skeleton w="38%" h={10} r={5} style={{ backgroundColor: skelBg }} />
                   </View>
-                  <Skeleton w={64} h={15} />
+                  <View style={{ alignItems: 'flex-end', gap: 6 }}>
+                    <Skeleton w={64} h={14} r={6} style={{ backgroundColor: skelBg }} />
+                    <Skeleton w={46} h={16} r={8} style={{ backgroundColor: skelBg }} />
+                  </View>
                 </View>
               ))}
               {(recent ?? []).slice(0, 6).map((t, i) => {
@@ -429,7 +461,7 @@ export default function Dashboard() {
                 const baseTone = DOC_TONE[t.DocStatus] ?? DOC_TONE.Draft;
                 const tone = isDark ? { bg: 'rgba(255,255,255,0.08)', fg: baseTone.fg === lux.inkMuted ? prefColors.inkSoft : baseTone.fg } : baseTone;
                 return (
-                  <Pressable key={`${t.UniqueNumber}-${i}`} onPress={() => router.push('/moves')}>
+                  <Pressable key={`${t.UniqueNumber}-${i}`} onPress={() => router.push('/modules/moves' as any)}>
                     <View style={[st.tx, i > 0 && [st.txDivided, { borderTopColor: prefColors.line }]]}>
                       <View style={[st.txIcon, { backgroundColor: iconBg(meta.bg) }]}>
                         <Ionicons name={meta.name as never} size={18} color={isDark && meta.fg === lux.inkMuted ? prefColors.inkSoft : meta.fg} />
@@ -452,10 +484,10 @@ export default function Dashboard() {
             </View>
           </Reveal>
 
-          <T style={[st.footer, { color: prefColors.inkMuted }]}>Rishika 2K Enterprises · {session?.Org.OrgName || 'R2K ERP'}</T>
+          <T style={[st.footer, { color: prefColors.inkMuted }]}>Rishika 2K Enterprises · {session?.Org.OrgName || 'R2K One'}</T>
         </ScrollView>
       </SafeAreaView>
-      <ProcessingOverlay visible={refreshing && !kpis && !recent} message="Loading dashboard…" />
+      <ProcessingOverlay visible={refreshing && hasLoaded} message="Loading dashboard…" />
     </View>
   );
 }
@@ -502,16 +534,17 @@ function CompareBar({
 }
 
 function MiniPulseCard({
-  label, icon, tint, fg, value, sub, onPress, colors,
+  label, icon, tint, fg, value, sub, onPress, colors, skelBg,
 }: {
   label: string;
   icon: string;
   tint: string;
   fg: string;
-  value: string;
-  sub: string;
+  value: string | null;
+  sub: string | null;
   onPress: () => void;
   colors: AppPalette;
+  skelBg: string;
 }) {
   return (
     <Pressable
@@ -526,8 +559,16 @@ function MiniPulseCard({
         <Ionicons name={icon as never} size={15} color={fg} />
       </View>
       <T style={[st.pulseLbl, { color: colors.inkMuted }]} numberOfLines={1}>{label}</T>
-      <T style={[st.pulseVal, { color: colors.ink }]} numberOfLines={1} adjustsFontSizeToFit>{value}</T>
-      <T style={[st.pulseSub, { color: colors.inkMuted }]} numberOfLines={1}>{sub}</T>
+      {value !== null ? (
+        <T style={[st.pulseVal, { color: colors.ink }]} numberOfLines={1} adjustsFontSizeToFit>{value}</T>
+      ) : (
+        <Skeleton w="72%" h={16} r={6} style={{ backgroundColor: skelBg, marginVertical: 2 }} />
+      )}
+      {sub !== null ? (
+        <T style={[st.pulseSub, { color: colors.inkMuted }]} numberOfLines={1}>{sub}</T>
+      ) : (
+        <Skeleton w="52%" h={10} r={5} style={{ backgroundColor: skelBg, marginTop: 2 }} />
+      )}
     </Pressable>
   );
 }

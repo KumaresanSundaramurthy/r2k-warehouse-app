@@ -1,18 +1,16 @@
 /**
  * Products sub-tabs: Groups (Combos / Bundles) and Price Lists.
- * Reuses `FilterSheet`, `DetailSheet`, `DetailStatusToggle`, `MasterFormSheet`,
- * `FormSectionCard`, `BrandLoader`, and `Toast`.
+ * Add / edit forms are separate pages (ComboFormScreen, PriceListFormScreen).
  */
-import * as Haptics from 'expo-haptics';
+import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
-  ApiError, ProductDropdowns, Session, deletePriceList, deleteProduct, getComboDetail,
-  getPriceListForEdit, getProductDropdowns, getProductGroupsPage, getProductPriceListsPage,
-  saveComboItem, savePriceList, searchItemsForBOM, toggleProductStatus,
+  ApiError, Session, deletePriceList, deleteProduct, getComboDetail,
+  getPriceListForEdit, getProductGroupsPage, getProductPriceListsPage, toggleProductStatus,
 } from '@/lib/api';
 import { fmtIndian, font, lux, luxShadow } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
@@ -20,14 +18,14 @@ import {
   DetailHeroCard, DetailInfoRow, DetailSection, DetailSheet, DetailStatusToggle,
   detailFooterStyles as df,
 } from '@/lib/DetailSheet';
-import { FormField, FormRow, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import {
   FilterPill, FilterSectionLabel, FilterSheet, ModuleEmptyState, SearchFilterRow,
   moduleStyles as ms,
 } from '@/lib/ModuleUI';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
-import { FlatList, Ionicons, Pressable, ScrollView, TextInput, View } from '@/lib/ThemeUI';
+import { FlatList, Ionicons, Pressable, View } from '@/lib/ThemeUI';
 
 type TabProps = {
   session: Session;
@@ -62,30 +60,17 @@ export function ProductGroupsTab({ session, createTick, canEdit, canDelete, onTo
   const [detailLoading, setDetailLoading] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
 
-  /* Form */
-  const [formOpen, setFormOpen] = useState(false);
-  const [editUID, setEditUID] = useState<number | undefined>(undefined);
-  const [drops, setDrops] = useState<ProductDropdowns | null>(null);
-  const [comboName, setComboName] = useState('');
-  const [sellPrice, setSellPrice] = useState('');
-  const [buyPrice, setBuyPrice] = useState('');
-  const [mrp, setMrp] = useState('');
-  const [taxUID, setTaxUID] = useState(0);
-  const [unitUID, setUnitUID] = useState(0);
-  const [desc, setDesc] = useState('');
-  const [components, setComponents] = useState<Array<{ ItemUID: number; Name: string; Qty: number }>>([]);
-  const [bomQuery, setBomQuery] = useState('');
-  const [bomOpts, setBomOpts] = useState<Array<Record<string, any>>>([]);
-  const [saving, setSaving] = useState(false);
-  const [formErr, setFormErr] = useState('');
-
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
     return () => clearTimeout(t);
   }, [search]);
 
+  /* Only a new tap on "+ New" opens the page, not coming back to this tab */
+  const seenTick = useRef(createTick);
   useEffect(() => {
-    if (createTick > 0) openForm(null);
+    if (createTick === seenTick.current) return;
+    seenTick.current = createTick;
+    router.push('/modules/products/groups/new' as any);
   }, [createTick]);
 
   const fetchPage = useCallback(async (pg: number, replace: boolean) => {
@@ -107,15 +92,8 @@ export function ProductGroupsTab({ session, createTick, canEdit, canDelete, onTo
     }
   }, [session, debounced, statusFilter, onTotalChange]);
 
-  useEffect(() => { fetchPage(1, true); }, [fetchPage]);
-
-  useEffect(() => {
-    if (!formOpen) return;
-    const t = setTimeout(() => {
-      searchItemsForBOM(session, bomQuery).then(setBomOpts).catch(() => setBomOpts([]));
-    }, 240);
-    return () => clearTimeout(t);
-  }, [formOpen, bomQuery, session]);
+  /* Reloads on first show and on returning from the form page */
+  useFocusEffect(useCallback(() => { fetchPage(1, true); }, [fetchPage]));
 
   const openDetail = async (row: Record<string, any>) => {
     setSelected(row);
@@ -127,61 +105,6 @@ export function ProductGroupsTab({ session, createTick, canEdit, canDelete, onTo
       setSelComponents(res.Components);
     } catch { /* keep list row */ } finally {
       setDetailLoading(false);
-    }
-  };
-
-  const openForm = (row: Record<string, any> | null, comps: Array<Record<string, any>> = []) => {
-    setFormErr('');
-    setEditUID(row ? Number(row.ProductUID) : undefined);
-    setComboName(row ? String(row.ItemName ?? '') : '');
-    setSellPrice(row?.SellingPrice != null ? String(row.SellingPrice) : '');
-    setBuyPrice(row?.PurchasePrice != null ? String(row.PurchasePrice) : '');
-    setMrp(row?.MRP != null ? String(row.MRP) : '');
-    setDesc(row ? String(row.Description ?? '') : '');
-    setComponents(
-      comps.map((c) => ({
-        ItemUID: Number(c.ComponentProductUID ?? c.ItemUID ?? c.ProductUID ?? 0),
-        Name: String(c.ItemName ?? c.Name ?? ''),
-        Qty: Number(c.Qty ?? c.Quantity ?? 1) || 1,
-      })).filter((c) => c.ItemUID > 0),
-    );
-    setBomQuery('');
-    getProductDropdowns(session).then((d) => {
-      setDrops(d);
-      setTaxUID(Number(row?.TaxDetailsUID ?? d.taxDetails[0]?.TaxDetailsUID ?? 0));
-      setUnitUID(Number(row?.PrimaryUnitUID ?? d.primaryUnit[0]?.PrimaryUnitUID ?? 0));
-    }).catch(() => {});
-    setFormOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    setFormErr('');
-    if (!comboName.trim()) { setFormErr('Group / combo name is required.'); return; }
-    if (!Number(sellPrice) || Number(sellPrice) <= 0) { setFormErr('Enter a valid selling price.'); return; }
-    if (components.length < 2) { setFormErr('Add at least 2 component items to create a combo group.'); return; }
-    setSaving(true);
-    try {
-      await saveComboItem(session, {
-        ComboName: comboName.trim(),
-        ComboSellingPrice: Number(sellPrice),
-        ComboPurchasePrice: Number(buyPrice) || 0,
-        ComboMRP: Number(mrp) || 0,
-        ComboTaxPercentage: taxUID || 1,
-        ComboSellingTaxOption: 1,
-        ComboPurchaseTaxOption: 1,
-        ComboPrimaryUnit: unitUID || 1,
-        ComboDescription: desc.trim(),
-        ComboComponentsData: JSON.stringify(components.map((c) => ({ ItemUID: c.ItemUID, Qty: c.Qty }))),
-      }, editUID);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      toast.success(`Combo "${comboName.trim()}" ${editUID ? 'updated' : 'created'}.`);
-      setFormOpen(false);
-      fetchPage(1, true);
-    } catch (e: any) {
-      setFormErr(e instanceof ApiError ? e.message : 'Could not save combo group.');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -300,10 +223,9 @@ export function ProductGroupsTab({ session, createTick, canEdit, canDelete, onTo
               {canEdit && (
                 <Pressable
                   onPress={() => {
-                    const r = selected;
-                    const comps = selComponents;
+                    const uid = Number(selected.ProductUID);
                     setSelected(null);
-                    setTimeout(() => openForm(r, comps), 180);
+                    setTimeout(() => router.push(`/modules/products/groups/edit/${uid}` as any), 180);
                   }}
                   style={df.btnPrimary}
                 >
@@ -359,82 +281,6 @@ export function ProductGroupsTab({ session, createTick, canEdit, canDelete, onTo
         </DetailSection>
       </DetailSheet>
 
-      <MasterFormSheet
-        visible={formOpen}
-        title={editUID ? 'Edit Combo Group' : 'New Combo Group'}
-        subtitle="Combine at least 2 items into a bundle"
-        icon="git-merge-outline"
-        saving={saving}
-        saveLabel={editUID ? 'Update' : 'Save Combo'}
-        error={formErr}
-        onClose={() => setFormOpen(false)}
-        onSave={handleSave}
-      >
-        <FormSectionCard title="Bundle Details" subtitle="Pricing & tax" icon="git-merge-outline" iconBg={lux.violetTint} iconColor={lux.violet}>
-          <FormField label="COMBO NAME" value={comboName} onChangeText={setComboName} placeholder="e.g. Starter Service Kit" required />
-          <FormRow>
-            <FormField label="SELLING PRICE" value={sellPrice} onChangeText={setSellPrice} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" required flex={1} />
-            <FormField label="PURCHASE" value={buyPrice} onChangeText={setBuyPrice} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" flex={1} />
-            <FormField label="MRP" value={mrp} onChangeText={setMrp} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" flex={1} />
-          </FormRow>
-          {(drops?.taxDetails ?? []).length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
-              {(drops?.taxDetails ?? []).map((tx) => {
-                const id = Number(tx.TaxDetailsUID ?? 0);
-                return (
-                  <Pressable key={id} onPress={() => setTaxUID(id)} style={[st.chip, taxUID === id && st.chipOn]}>
-                    <T style={[st.chipTxt, taxUID === id && st.chipTxtOn]}>{tx.TaxName || `${tx.Percentage ?? 0}%`}</T>
-                  </Pressable>
-                );
-              })}
-            </ScrollView>
-          )}
-          <FormField label="DESCRIPTION" value={desc} onChangeText={setDesc} placeholder="Optional bundle description…" multiline />
-        </FormSectionCard>
-
-        <FormSectionCard title="Component Items" subtitle={`${components.length} selected (min 2)`} icon="cube-outline" iconBg={lux.sageTint} iconColor={lux.emerald}>
-          {components.map((c, idx) => (
-            <View key={c.ItemUID} style={st.compRow}>
-              <T style={[st.name, { flex: 1 }]} numberOfLines={1}>{c.Name}</T>
-              <Pressable onPress={() => setComponents((p) => p.map((x, i) => (i === idx ? { ...x, Qty: Math.max(1, x.Qty - 1) } : x)))} style={st.qtyBtn}>
-                <Ionicons name="remove" size={14} color={lux.ink} />
-              </Pressable>
-              <T style={st.qtyNum}>{c.Qty}</T>
-              <Pressable onPress={() => setComponents((p) => p.map((x, i) => (i === idx ? { ...x, Qty: x.Qty + 1 } : x)))} style={st.qtyBtn}>
-                <Ionicons name="add" size={14} color={lux.ink} />
-              </Pressable>
-              <Pressable onPress={() => setComponents((p) => p.filter((_, i) => i !== idx))} hitSlop={6}>
-                <Ionicons name="trash-outline" size={16} color={lux.red} />
-              </Pressable>
-            </View>
-          ))}
-          <TextInput
-            value={bomQuery}
-            onChangeText={setBomQuery}
-            placeholder="Search item to add…"
-            placeholderTextColor={lux.inkSoft}
-            style={st.searchInp}
-          />
-          <View style={{ gap: 6 }}>
-            {bomOpts.slice(0, 6).map((it) => {
-              const uid = Number(it.ProductUID ?? it.id ?? 0);
-              const nm = String(it.ItemName ?? it.text ?? it.Name ?? '');
-              const already = components.some((c) => c.ItemUID === uid);
-              return (
-                <Pressable
-                  key={uid}
-                  disabled={already}
-                  onPress={() => setComponents((p) => [...p, { ItemUID: uid, Name: nm, Qty: 1 }])}
-                  style={[st.optRow, already && { opacity: 0.45 }]}
-                >
-                  <T style={st.optTxt} numberOfLines={1}>{nm}</T>
-                  <Ionicons name={already ? 'checkmark-circle' : 'add-circle-outline'} size={18} color={already ? lux.emerald : lux.inkSoft} />
-                </Pressable>
-              );
-            })}
-          </View>
-        </FormSectionCard>
-      </MasterFormSheet>
     </View>
   );
 }
@@ -465,24 +311,17 @@ export function ProductPriceListsTab({ session, createTick, canEdit, canDelete, 
   const [selDetail, setSelDetail] = useState<Record<string, any> | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editUID, setEditUID] = useState(0);
-  const [plName, setPlName] = useState('');
-  const [plDesc, setPlDesc] = useState('');
-  const [plStatus, setPlStatus] = useState<0 | 1>(1);
-  const [priority, setPriority] = useState('1');
-  const [assignedTo, setAssignedTo] = useState<'All' | 'Groups' | 'Customers'>('All');
-  const [scope, setScope] = useState<'All' | 'Specific'>('All');
-  const [saving, setSaving] = useState(false);
-  const [formErr, setFormErr] = useState('');
-
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
     return () => clearTimeout(t);
   }, [search]);
 
+  /* Only a new tap on "+ New" opens the page, not coming back to this tab */
+  const seenTick = useRef(createTick);
   useEffect(() => {
-    if (createTick > 0) openForm(null);
+    if (createTick === seenTick.current) return;
+    seenTick.current = createTick;
+    router.push('/modules/products/pricelists/new' as any);
   }, [createTick]);
 
   const activeCount = (statusFilter !== undefined ? 1 : 0) + (assignedFilter.length > 0 ? 1 : 0) + (scopeFilter.length > 0 ? 1 : 0);
@@ -508,7 +347,8 @@ export function ProductPriceListsTab({ session, createTick, canEdit, canDelete, 
     }
   }, [session, debounced, statusFilter, assignedFilter, scopeFilter, onTotalChange]);
 
-  useEffect(() => { fetchPage(1, true); }, [fetchPage]);
+  /* Reloads on first show and on returning from the form page */
+  useFocusEffect(useCallback(() => { fetchPage(1, true); }, [fetchPage]));
 
   const openDetail = async (row: Record<string, any>) => {
     setSelected(row);
@@ -519,45 +359,6 @@ export function ProductPriceListsTab({ session, createTick, canEdit, canDelete, 
       setSelDetail(det);
     } catch { /* keep summary row */ } finally {
       setDetailLoading(false);
-    }
-  };
-
-  const openForm = (row: Record<string, any> | null) => {
-    setFormErr('');
-    setEditUID(row ? Number(row.PriceListUID ?? 0) : 0);
-    setPlName(row ? String(row.Name ?? '') : '');
-    setPlDesc(row ? String(row.Description ?? '') : '');
-    setPlStatus(Number(row?.Status ?? 1) === 0 ? 0 : 1);
-    setPriority(row?.Priority != null ? String(row.Priority) : '1');
-    setAssignedTo((row?.AssignedToType as any) || 'All');
-    setScope((row?.Scope as any) || 'All');
-    setFormOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    setFormErr('');
-    if (!plName.trim()) { setFormErr('Price list name is required.'); return; }
-    setSaving(true);
-    try {
-      await savePriceList(session, {
-        PLUID: editUID,
-        Name: plName.trim(),
-        Description: plDesc.trim(),
-        Status: plStatus,
-        Priority: Number(priority) || 1,
-        AssignedToType: assignedTo,
-        Scope: scope,
-        GlobalBasedOn: 'SellingPrice',
-      });
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      toast.success(`Price list "${plName.trim()}" ${editUID > 0 ? 'updated' : 'created'}.`);
-      setFormOpen(false);
-      fetchPage(1, true);
-    } catch (e: any) {
-      setFormErr(e instanceof ApiError ? e.message : 'Could not save price list.');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -700,7 +501,7 @@ export function ProductPriceListsTab({ session, createTick, canEdit, canDelete, 
               )}
               {canEdit && (
                 <Pressable
-                  onPress={() => { const r = selDetail ?? selected; setSelected(null); setTimeout(() => openForm(r), 180); }}
+                  onPress={() => { const uid = Number(selected.PriceListUID); setSelected(null); setTimeout(() => router.push(`/modules/products/pricelists/edit/${uid}` as any), 180); }}
                   style={df.btnPrimary}
                 >
                   <Ionicons name="create-outline" size={15} color="#FFFFFF" />
@@ -740,52 +541,6 @@ export function ProductPriceListsTab({ session, createTick, canEdit, canDelete, 
         )}
       </DetailSheet>
 
-      <MasterFormSheet
-        visible={formOpen}
-        title={editUID > 0 ? 'Edit Price List' : 'New Price List'}
-        subtitle="Configure custom pricing tiers"
-        icon="pricetags-outline"
-        saving={saving}
-        saveLabel={editUID > 0 ? 'Update' : 'Save Price List'}
-        error={formErr}
-        onClose={() => setFormOpen(false)}
-        onSave={handleSave}
-      >
-        <FormSectionCard title="Price List Settings" subtitle="Scope, audience & priority" icon="pricetags-outline" iconBg={lux.tealTint} iconColor={lux.teal}>
-          <FormField label="NAME" value={plName} onChangeText={setPlName} placeholder="e.g. Wholesale Q1" required />
-          <FormRow>
-            <FormField label="PRIORITY" value={priority} onChangeText={setPriority} placeholder="1" keyboardType="number-pad" flex={1} />
-            <View style={{ flex: 1.4, gap: 4 }}>
-              <T style={st.lbl}>STATUS</T>
-              <View style={{ flexDirection: 'row', gap: 6, height: 42 }}>
-                <Pressable onPress={() => setPlStatus(1)} style={[st.segBtn, plStatus === 1 && st.segBtnOn]}><T style={[st.segTxt, plStatus === 1 && st.segTxtOn]}>Active</T></Pressable>
-                <Pressable onPress={() => setPlStatus(0)} style={[st.segBtn, plStatus === 0 && st.segBtnOn]}><T style={[st.segTxt, plStatus === 0 && st.segTxtOn]}>Inactive</T></Pressable>
-              </View>
-            </View>
-          </FormRow>
-          <View style={{ gap: 5 }}>
-            <T style={st.lbl}>ASSIGNED TO</T>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
-              {(['All', 'Groups', 'Customers'] as const).map((a) => (
-                <Pressable key={a} onPress={() => setAssignedTo(a)} style={[st.chip, assignedTo === a && st.chipOn]}>
-                  <T style={[st.chipTxt, assignedTo === a && st.chipTxtOn]}>{a}</T>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-          <View style={{ gap: 5 }}>
-            <T style={st.lbl}>SCOPE</T>
-            <View style={{ flexDirection: 'row', gap: 6 }}>
-              {(['All', 'Specific'] as const).map((sc) => (
-                <Pressable key={sc} onPress={() => setScope(sc)} style={[st.chip, scope === sc && st.chipOn]}>
-                  <T style={[st.chipTxt, scope === sc && st.chipTxtOn]}>{sc}</T>
-                </Pressable>
-              ))}
-            </View>
-          </View>
-          <FormField label="DESCRIPTION" value={plDesc} onChangeText={setPlDesc} placeholder="Optional notes…" multiline />
-        </FormSectionCard>
-      </MasterFormSheet>
     </View>
   );
 }
@@ -801,20 +556,5 @@ const st = StyleSheet.create({
   pill: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 },
   pillTxt: { fontFamily: font.bold, fontSize: 10 },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  lbl: { fontFamily: font.bold, fontSize: 10, letterSpacing: 0.65, color: '#566A60' },
-  segBtn: { flex: 1, borderRadius: 11, backgroundColor: lux.white, borderWidth: 1, borderColor: '#DCE5DE', alignItems: 'center', justifyContent: 'center' },
-  segBtnOn: { backgroundColor: lux.sageTint, borderColor: lux.emerald, borderWidth: 1.5 },
-  segTxt: { fontFamily: font.semi, fontSize: 12.5, color: lux.inkSoft },
-  segTxtOn: { fontFamily: font.bold, color: lux.emeraldDeep },
-  chip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, backgroundColor: '#F3F6F4', borderWidth: 1, borderColor: '#DCE5DE' },
-  chipOn: { backgroundColor: lux.sageTint, borderColor: lux.emerald, borderWidth: 1.5 },
-  chipTxt: { fontFamily: font.semi, fontSize: 12, color: lux.inkSoft },
-  chipTxtOn: { fontFamily: font.bold, color: lux.emeraldDeep },
-  delBtn: { width: 44, height: 46, borderRadius: 13, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
-  compRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 6, borderBottomWidth: 1, borderBottomColor: '#EEF2EF' },
-  qtyBtn: { width: 26, height: 26, borderRadius: 8, backgroundColor: lux.surfaceSoft, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: lux.line },
-  qtyNum: { fontFamily: font.bold, fontSize: 13, color: lux.ink, minWidth: 20, textAlign: 'center' },
-  searchInp: { height: 40, borderRadius: 10, borderWidth: 1, borderColor: '#DCE5DE', backgroundColor: '#F7F9F7', paddingHorizontal: 11, fontFamily: font.med, fontSize: 13, color: lux.ink },
-  optRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 11, paddingVertical: 9, borderRadius: 10, backgroundColor: '#F8FAF8', borderWidth: 1, borderColor: '#E3EBE5' },
-  optTxt: { flex: 1, fontFamily: font.semi, fontSize: 12.5, color: lux.ink },
+  delBtn: { width: 44, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
 });

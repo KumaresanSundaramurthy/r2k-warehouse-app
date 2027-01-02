@@ -1,5 +1,5 @@
 /**
- * Global R2K ERP Toast Notification System (single source of truth).
+ * Global R2K One Toast Notification System (single source of truth).
  *
  * - Auto-dismisses after 5 seconds (with a slim animated countdown bar)
  * - Manual close `×` button so users can dismiss immediately

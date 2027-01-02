@@ -12,14 +12,14 @@ import * as Haptics from 'expo-haptics';
 import { Stack, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, RefreshControl, StyleSheet,
+  ActivityIndicator, Alert, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
   ApiError, ProductDetailData, deleteProduct, getProductDetail, getProductDropdowns,
-  getProductProfileTab, getStats, getStockPage, toggleProductStatus, type StockRow,
+  getProductProfileTab, getProductListPage, getStats, getStockPage, toggleProductStatus, type StockRow,
 } from '@/lib/api';
-import { fmtIndian, fmtNum, font, lux, luxShadow } from '@/lib/appTheme';
+import { fmtIndian, fmtNum, font, lux, luxShadow, toDecimalText } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { fmtDate } from '@/lib/datePresets';
@@ -32,6 +32,7 @@ import {
   ModuleEmptyState, ModuleHeader, SearchFilterRow, StatsRibbon, StatsRibbonItem,
   moduleStyles as ms, statusPillTone,
 } from '@/lib/ModuleUI';
+import { RowAvatar } from '@/lib/RowAvatar';
 import {
   ProductBrandsTab, ProductCategoriesTab, ProductSizesTab,
 } from '@/lib/ProductCatalogTabs';
@@ -39,10 +40,10 @@ import {
   EMPTY_PRODUCT_FILTER, ProductFilterSheet, ProductFilterState,
   countProductFilters, productFilterToQuery,
 } from '@/lib/ProductFilterSheet';
-import { ProductFormSheet } from '@/lib/ProductFormSheet';
 import {
   ProductGroupsTab, ProductPriceListsTab,
 } from '@/lib/ProductGroupsAndPricesTabs';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
@@ -91,14 +92,36 @@ function parseProductImages(row: StockRow | null | undefined, detailAttachments?
     out.push({ url: s, name });
   };
   if (row) {
-    add((row as any).Image, String(row.ItemName ?? 'Product'));
-    add((row as any).PrimaryImageUrl, String(row.ItemName ?? 'Product'));
-    add((row as any).ImageUrl, String(row.ItemName ?? 'Product'));
+    if (row.AttachmentsJson) {
+      try {
+        const parsed = JSON.parse(row.AttachmentsJson);
+        if (Array.isArray(parsed)) {
+          for (const it of parsed) {
+            const u = String(it?.url ?? it?.Url ?? '').trim();
+            if (u) add(u, String(it?.name ?? it?.Name ?? row.ItemName ?? 'Image'));
+          }
+        }
+      } catch { /* ignore malformed json */ }
+    }
   }
   if (detailAttachments?.length) {
     for (const im of extractImageAttachments(detailAttachments)) add(im.url, im.name);
   }
   return out;
+}
+
+/* The same filter in the shape the products list API takes (1 = ascending, other = descending) */
+function toListFilter(filter: Record<string, unknown>) {
+  const { Search, CategoryUID, SortBy, SortDir, ProductType } = filter as Record<string, any>;
+  const dir = SortDir === 'ASC' ? 1 : 2;
+  return {
+    ...(Search ? { SearchAllData: Search } : {}),
+    ...(CategoryUID ? { Category: CategoryUID } : {}),
+    ...(ProductType ? { ProductType } : {}),
+    ...(SortBy === 'ItemName' ? { NameSorting: dir } : {}),
+    ...(SortBy === 'Qty' ? { QtySorting: dir } : {}),
+    ...(SortBy === 'SellingPrice' ? { SellingPriceSorting: dir } : {}),
+  };
 }
 
 export default function ProductsScreen({ showBack = true }: { showBack?: boolean }) {
@@ -122,6 +145,11 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
     items: 0, groups: 0, pricelists: 0, categories: 0, brands: 0, sizes: 0,
   });
   const [tabTotals, setTabTotals] = useState<Partial<Record<ProdMainTab, number>>>({});
+  /* Must stay the same function between renders: the tabs reload when it changes */
+  const totalSetters = useMemo(() => {
+    const make = (key: ProdMainTab) => (n: number) => setTabTotals((p) => ({ ...p, [key]: n }));
+    return { groups: make('groups'), pricelists: make('pricelists'), categories: make('categories'), brands: make('brands'), sizes: make('sizes') };
+  }, []);
 
   useEffect(() => {
     if (access.ready && allowedTabs.length > 0 && !allowedTabs.some((t) => t.key === mainTab)) {
@@ -177,11 +205,6 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
   const [stockLoading, setStockLoading] = useState(false);
   const [stockError, setStockError] = useState('');
 
-  /* Add / Edit / Clone form state */
-  const [formOpen, setFormOpen] = useState(false);
-  const [editUID, setEditUID] = useState<number | undefined>(undefined);
-  const [editData, setEditData] = useState<ProductDetailData | null>(null);
-  const [cloneMode, setCloneMode] = useState(false);
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
@@ -214,7 +237,10 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
     if (replace) { setLoading(true); setError(''); } else setMore(true);
     try {
       const [res, stRes] = await Promise.all([
-        getStockPage(session, pageNo, activeFilter, ROW_LIMIT),
+        /* Only the inventory API can filter by stock status */
+        activeFilter.StockStatus
+          ? getStockPage(session, pageNo, activeFilter, ROW_LIMIT)
+          : getProductListPage(session, pageNo, toListFilter(activeFilter), ROW_LIMIT),
         pageNo === 1 ? getStats(session).catch(() => null) : Promise.resolve(null),
       ]);
       if (id !== reqId.current) return;
@@ -333,7 +359,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
     const sell = Number(item.SellingPrice || 0);
     const buy = Number(item.PurchasePrice || 0);
     const meta = [item.CategoryName, item.PartNumber].filter(Boolean).join(' · ') || 'General item';
-    const thumb = parseProductImages(item)[0]?.url ?? null;
+    const rowImages = parseProductImages(item);
 
     return (
       <Pressable
@@ -342,13 +368,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
         accessibilityRole="button"
         accessibilityLabel={item.ItemName}
       >
-        {thumb ? (
-          <Image source={{ uri: thumb }} style={st.thumbTile} resizeMode="cover" />
-        ) : (
-          <View style={[st.iconTile, { backgroundColor: tone.bg }]}>
-            <Ionicons name="pricetag-outline" size={18} color={tone.fg} />
-          </View>
-        )}
+        <RowAvatar images={rowImages} name={String(item.ItemName ?? '')} size={42} inactive={Number(item.IsActive ?? 1) === 0} />
         <View style={st.body}>
           <View style={st.line}>
             <T style={st.name} numberOfLines={1}>{item.ItemName}</T>
@@ -426,14 +446,14 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
                 style={({ pressed }) => [st.hdrExportBtn, pressed && { opacity: 0.8 }]}
                 accessibilityLabel="Export products"
               >
-                <Ionicons name="download-outline" size={18} color="#FFFFFF" />
+                <Ionicons name="download-outline" size={17} color={lux.gold} />
               </Pressable>
             )}
             {canCreate && (
               <Pressable
                 onPress={() => {
                   if (mainTab === 'items') {
-                    setCloneMode(false); setEditUID(undefined); setEditData(null); setFormOpen(true);
+                    router.push('/modules/products/new');
                   } else {
                     setTabCreateTick((p) => ({ ...p, [mainTab]: p[mainTab] + 1 }));
                   }
@@ -478,7 +498,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
           createTick={tabCreateTick.groups}
           canEdit={canEdit}
           canDelete={canDelete}
-          onTotalChange={(n) => setTabTotals((p) => ({ ...p, groups: n }))}
+          onTotalChange={totalSetters.groups}
         />
       ) : mainTab === 'pricelists' && session ? (
         <ProductPriceListsTab
@@ -486,7 +506,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
           createTick={tabCreateTick.pricelists}
           canEdit={canEdit}
           canDelete={canDelete}
-          onTotalChange={(n) => setTabTotals((p) => ({ ...p, pricelists: n }))}
+          onTotalChange={totalSetters.pricelists}
         />
       ) : mainTab === 'categories' && session ? (
         <ProductCategoriesTab
@@ -494,7 +514,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
           createTick={tabCreateTick.categories}
           canEdit={canEdit}
           canDelete={canDelete}
-          onTotalChange={(n) => setTabTotals((p) => ({ ...p, categories: n }))}
+          onTotalChange={totalSetters.categories}
         />
       ) : mainTab === 'brands' && session ? (
         <ProductBrandsTab
@@ -502,7 +522,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
           createTick={tabCreateTick.brands}
           canEdit={canEdit}
           canDelete={canDelete}
-          onTotalChange={(n) => setTabTotals((p) => ({ ...p, brands: n }))}
+          onTotalChange={totalSetters.brands}
         />
       ) : mainTab === 'sizes' && session ? (
         <ProductSizesTab
@@ -510,7 +530,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
           createTick={tabCreateTick.sizes}
           canEdit={canEdit}
           canDelete={canDelete}
-          onTotalChange={(n) => setTabTotals((p) => ({ ...p, sizes: n }))}
+          onTotalChange={totalSetters.sizes}
         />
       ) : (
       <>
@@ -650,9 +670,9 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
               {canClone && (
                 <Pressable
                   onPress={() => {
-                    const snap = detail;
+                    const uid = selectedRow.ProductUID;
                     setSelectedRow(null);
-                    setTimeout(() => { setCloneMode(true); setEditUID(undefined); setEditData(snap); setFormOpen(true); }, 180);
+                    setTimeout(() => router.push(`/modules/products/edit/${uid}?clone=1` as any), 180);
                   }}
                   style={st.iconBtn}
                   accessibilityLabel="Clone product"
@@ -676,9 +696,8 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
                 <Pressable
                   onPress={() => {
                     const uid = Number(selectedRow.ProductUID);
-                    const snap = detail;
                     setSelectedRow(null);
-                    setTimeout(() => { setCloneMode(false); setEditUID(uid); setEditData(snap); setFormOpen(true); }, 180);
+                    setTimeout(() => router.push(`/modules/products/edit/${uid}` as any), 180);
                   }}
                   style={df.btnPrimary}
                 >
@@ -737,7 +756,7 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
               <DetailInfoRow icon="cube-outline" label="Unit" value={pUnit} divided />
               <DetailInfoRow icon="shield-checkmark-outline" label="GST Rate" value={Number(d.TaxPercentage ?? 0) > 0 ? `${d.TaxPercentage}%` : 'Exempt / 0%'} divided />
               <DetailInfoRow icon="alert-circle-outline" label="Low Stock Alert" value={pLow > 0 ? `${fmtNum(pLow)} ${pUnit}` : ''} divided />
-              <DetailInfoRow icon="pricetag-outline" label="Discount" value={Number(d.Discount ?? 0) > 0 ? `${d.Discount}` : ''} divided />
+              <DetailInfoRow icon="pricetag-outline" label="Discount" value={Number(d.Discount ?? 0) > 0 ? toDecimalText(d.Discount, 0) : ''} divided />
               <DetailInfoRow label="Description" value={d.Description} divided />
             </DetailSection>
 
@@ -852,7 +871,6 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
         visible={carouselOpen}
         images={carouselImages}
         title={carouselTitle}
-        intervalMs={3000}
         onClose={() => setCarouselOpen(false)}
       />
 
@@ -861,6 +879,8 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
         value={filterState}
         categories={categories}
         onApply={(next) => {
+          // Unchanged filter triggers no reload, so the loader would never stop
+          if (JSON.stringify(next) === JSON.stringify(filterState)) return;
           setRows([]);
           setTotal(0);
           setLoading(true);
@@ -873,23 +893,11 @@ export default function ProductsScreen({ showBack = true }: { showBack?: boolean
         visible={exportOpen}
         title="Export Products"
         subtitle={`Current view: ${status}${debounced ? ` · "${debounced}"` : ''}`}
-        formats={['CSV', 'Excel']}
         exporting={exporting}
         onSelect={handleExport}
         onClose={() => setExportOpen(false)}
       />
 
-      {!!session && (
-        <ProductFormSheet
-          visible={formOpen}
-          session={session}
-          editUID={editUID}
-          editData={editData}
-          cloneMode={cloneMode}
-          onClose={() => setFormOpen(false)}
-          onSaved={() => load(1, true)}
-        />
-      )}
     </View>
   );
 }
@@ -921,8 +929,6 @@ const st = StyleSheet.create({
     backgroundColor: lux.white, borderRadius: 17, paddingVertical: 11, paddingHorizontal: 13,
     flexDirection: 'row', alignItems: 'center', gap: 11, borderWidth: 1, borderColor: lux.line, ...luxShadow,
   },
-  iconTile: { width: 42, height: 42, borderRadius: 13, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  thumbTile: { width: 42, height: 42, borderRadius: 13, backgroundColor: lux.surfaceSoft, borderWidth: 1, borderColor: lux.line, flexShrink: 0 },
   body: { flex: 1, minWidth: 0, gap: 3 },
   line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   name: { flex: 1, fontSize: 13.5, fontFamily: font.bold, color: lux.ink },
@@ -960,6 +966,6 @@ const st = StyleSheet.create({
   varDiv: { borderTopWidth: 1, borderTopColor: '#F0F3F0', paddingTop: 8, marginTop: 4 },
   varName: { flex: 1, fontFamily: font.semi, fontSize: 13, color: lux.ink },
   varQty: { fontFamily: font.bold, fontSize: 13.5 },
-  delBtn: { width: 44, height: 46, borderRadius: 13, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
-  iconBtn: { width: 44, height: 46, borderRadius: 13, backgroundColor: lux.sageTint, borderWidth: 1, borderColor: '#CBE0D5', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 44, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  iconBtn: { width: 44, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.sageTint, borderWidth: 1, borderColor: '#CBE0D5', alignItems: 'center', justifyContent: 'center' },
 });

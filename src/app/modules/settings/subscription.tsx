@@ -21,7 +21,7 @@ export default function SubscriptionSettings() {
       <ScrollView contentContainerStyle={st.scroll} showsVerticalScrollIndicator={false}>
         <View style={st.heroCard}>
           <View style={st.iconBox}><Ionicons name="ribbon" size={26} color={lux.goldDeep} /></View>
-          <T style={st.planName}>{sub?.PlanName || 'R2K ERP Workspace'}</T>
+          <T style={st.planName}>{sub?.PlanName || 'R2K One Workspace'}</T>
           <View style={[st.statusPill, { backgroundColor: active ? lux.sageTint : lux.redTint }]}>
             <T style={[st.statusTxt, { color: active ? lux.emeraldDeep : lux.red }]}>{active ? 'Active' : (sub?.Status || 'Unknown')}</T>
           </View>
@@ -35,7 +35,7 @@ export default function SubscriptionSettings() {
         </DetailSection>
 
         <View style={st.noteCard}>
-          <T style={st.noteTxt}>To upgrade, renew, or download GST billing invoices for your subscription, visit Settings → Billing on the R2K ERP web app.</T>
+          <T style={st.noteTxt}>To upgrade, renew, or download GST billing invoices for your subscription, visit Settings → Billing on the R2K One web app.</T>
         </View>
       </ScrollView>
     </View>

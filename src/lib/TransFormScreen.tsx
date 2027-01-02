@@ -6,18 +6,21 @@
  * so changing the header or theme in one place updates every form screen automatically.
  */
 import * as Haptics from 'expo-haptics';
-import { Stack, router } from 'expo-router';
+import { Stack, router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, KeyboardAvoidingView, Platform, StyleSheet,
 } from 'react-native';
 
 import {
+  findCreatedProduct,
   ApiError, InvoiceCustomer, InvoiceFormData, InvoiceProduct,
   getPurchaseFormData, getQuotationFormData, savePurchase, saveQuotation, searchVendors,
 } from '@/lib/api';
 import { font, lux, luxShadow } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
+import { holdCreatedProduct, takeCreatedProduct } from '@/lib/createdProductStore';
+import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
 import {
   CalendarSheet, CustomerPickerSheet, InvoiceDraftItem, ProductPickerSheet, Sheet,
   addDaysYmd, avatarTone, computeInvoice, fmtInvoiceDate, fmtQty, initialsOf, inr2,
@@ -25,6 +28,9 @@ import {
 } from '@/lib/invoiceKit';
 import { ModuleHeader } from '@/lib/ModuleUI';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { BarcodeScannerSheet } from '@/lib/BarcodeScannerSheet';
+import { FormFooter } from '@/lib/FormFooter';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { FlatList, Ionicons, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
@@ -140,6 +146,9 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
   /* Sheets */
   const [partyOpen, setPartyOpen] = useState(false);
   const [prodOpen, setProdOpen] = useState(false);
+  const [scanOpen, setScanOpen] = useState(false);
+  const awaitingProduct = useRef(false);
+  const canCreateProduct = useModuleAccess(session, MOD_UID.Products).canAction('create');
   const [dateSheet, setDateSheet] = useState<'trans' | 'second' | null>(null);
   const [saving, setSaving] = useState<null | 'save' | 'draft'>(null);
   const [formError, setFormError] = useState('');
@@ -193,12 +202,32 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
     return previewInvoiceNumber(activePrefix, transNumber, transDate);
   }, [activePrefix, transNumber, transDate, cfg.subtitle]);
 
-  const addProduct = (p: InvoiceProduct) => {
-    const key = `it_${keySeq.current++}`;
-    setItems((prev) => [...prev, itemFromProduct(p, key, isPurchase)]);
-    setProdOpen(false);
+  const addProduct = (p: InvoiceProduct, closePicker = true) => {
+    setItems((prev) => {
+      const existing = prev.find((i) => i.productUID === p.id);
+      if (existing) {
+        return prev.map((i) => (i.productUID === p.id ? { ...i, quantity: round2(i.quantity + 1) } : i));
+      }
+      const key = `it_${keySeq.current++}`;
+      return [...prev, itemFromProduct(p, key, isPurchase)];
+    });
+    if (closePicker) setProdOpen(false);
     setFormError('');
   };
+
+  /* The Products page's own form, as a page; this screen stays mounted underneath */
+  const createProduct = () => {
+    holdCreatedProduct(null);
+    awaitingProduct.current = true;
+    router.push('/modules/products/new?pick=1' as any);
+  };
+
+  useFocusEffect(useCallback(() => {
+    if (!awaitingProduct.current || !session) return;
+    awaitingProduct.current = false;
+    const created = takeCreatedProduct();
+    if (created) findCreatedProduct(session, created).then(addProduct);
+  }, [session]));
 
   const patchItemQty = (key: string, delta: number) => {
     setItems((prev) =>
@@ -466,17 +495,39 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
             <View style={st.card}>
               <View style={st.secHead}>
                 <T style={st.overline}>{`ITEMS (${items.length})`}</T>
-                <Pressable onPress={() => setProdOpen(true)} style={st.addItemBtn}>
-                  <Ionicons name="add" size={15} color={lux.emeraldDeep} />
-                  <T style={st.addItemTxt}>Add item</T>
-                </Pressable>
+                <View style={st.secActions}>
+                  <Pressable
+                    onPress={() => setScanOpen(true)}
+                    style={st.scanItemBtn}
+                    accessibilityLabel="Scan product barcode"
+                  >
+                    <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
+                    <T style={st.scanItemTxt}>Scan</T>
+                  </Pressable>
+                  {canCreateProduct && (
+                    <Pressable onPress={createProduct} style={st.addItemBtn} accessibilityLabel="Create a new item">
+                      <Ionicons name="add" size={15} color={lux.emeraldDeep} />
+                      <T style={st.addItemTxt}>Add item</T>
+                    </Pressable>
+                  )}
+                </View>
               </View>
 
               {items.length === 0 ? (
-                <Pressable onPress={() => setProdOpen(true)} style={st.emptyItems}>
+                <View style={st.emptyItems}>
                   <Ionicons name="cube-outline" size={22} color={lux.emerald} />
-                  <T style={st.emptyItemsTxt}>Tap to add products or services</T>
-                </Pressable>
+                  <T style={st.emptyItemsTxt}>Search or scan barcode to add products</T>
+                  <View style={st.emptyBtnsRow}>
+                    <Pressable onPress={() => setProdOpen(true)} style={st.emptySearchBtn}>
+                      <Ionicons name="search-outline" size={14} color={lux.emeraldDeep} />
+                      <T style={st.addItemTxt}>Search</T>
+                    </Pressable>
+                    <Pressable onPress={() => setScanOpen(true)} style={st.emptyScanBtn}>
+                      <Ionicons name="scan-outline" size={14} color="#FFFFFF" />
+                      <T style={st.scanItemTxt}>Scan barcode</T>
+                    </Pressable>
+                  </View>
+                </View>
               ) : (
                 items.map((it, idx) => {
                   const ln = calc.lines[idx];
@@ -512,6 +563,18 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
                     </View>
                   );
                 })
+              )}
+              {items.length > 0 && (
+                <View style={st.addAnotherRow}>
+                  <Pressable onPress={() => setProdOpen(true)} style={[st.addAnother, { flex: 1 }]}>
+                    <Ionicons name="add" size={15} color={lux.emeraldDeep} />
+                    <T style={st.addItemTxt}>Add another item</T>
+                  </Pressable>
+                  <Pressable onPress={() => setScanOpen(true)} style={st.scanRowBtn} accessibilityLabel="Scan product barcode">
+                    <Ionicons name="scan-outline" size={15} color="#FFFFFF" />
+                    <T style={st.scanItemTxt}>Scan</T>
+                  </Pressable>
+                </View>
               )}
             </View>
 
@@ -575,7 +638,7 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
           </ScrollView>
 
           {/* Pinned Footer Actions */}
-          <SafeAreaView edges={['bottom']} style={st.footerBar}>
+          <FormFooter>
             <View style={st.footerRow}>
               <Pressable
                 onPress={() => submit('draft')}
@@ -596,7 +659,7 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
                 )}
               </Pressable>
             </View>
-          </SafeAreaView>
+          </FormFooter>
         </KeyboardAvoidingView>
       )}
 
@@ -626,6 +689,18 @@ export function TransFormScreen({ kind }: { kind: TransFormKind }) {
           onClose={() => setProdOpen(false)}
           onSelect={addProduct}
           session={session}
+        />
+      )}
+      {!!session && (
+        <BarcodeScannerSheet
+          visible={scanOpen}
+          session={session}
+          cartCount={items.reduce((s, it) => s + (Number(it.quantity) || 0), 0)}
+          cartTotal={calc.total}
+          priceMode={isPurchase ? 'purchase' : 'sale'}
+          getItemQty={(uid) => items.find((i) => i.productUID === uid)?.quantity ?? 0}
+          onAddProduct={(p) => addProduct(p, false)}
+          onClose={() => setScanOpen(false)}
         />
       )}
 
@@ -772,12 +847,39 @@ const st = StyleSheet.create({
     paddingHorizontal: 12, height: 44, fontFamily: font.med, fontSize: 13.5, color: lux.ink,
   },
   secHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  secActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  scanItemBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999,
+    backgroundColor: lux.emeraldDeep,
+  },
+  scanItemTxt: { fontFamily: font.bold, fontSize: 12, color: '#FFFFFF' },
   addItemBtn: {
     flexDirection: 'row', alignItems: 'center', gap: 4,
     paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999,
     backgroundColor: lux.sageTint, borderWidth: 1, borderColor: lux.sageLine,
   },
   addItemTxt: { fontFamily: font.bold, fontSize: 12, color: lux.emeraldDeep },
+  addAnotherRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 10 },
+  addAnother: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, height: 40,
+    borderRadius: 12, borderWidth: 1, borderStyle: 'dashed', borderColor: '#C5D8CD', backgroundColor: '#F8FBF9',
+  },
+  scanRowBtn: {
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5,
+    height: 40, paddingHorizontal: 14, borderRadius: 12, backgroundColor: lux.emeraldDeep,
+  },
+  emptyBtnsRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 },
+  emptySearchBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 11,
+    backgroundColor: lux.sageTint, borderWidth: 1, borderColor: lux.sageLine,
+  },
+  emptyScanBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 5,
+    paddingHorizontal: 14, paddingVertical: 8, borderRadius: 11,
+    backgroundColor: lux.emeraldDeep,
+  },
   emptyItems: {
     paddingVertical: 20, borderRadius: 13, borderWidth: 1, borderStyle: 'dashed',
     borderColor: '#C5D8CD', backgroundColor: '#F8FBF9', alignItems: 'center', gap: 6,
@@ -818,17 +920,14 @@ const st = StyleSheet.create({
   grandRow: { borderTopWidth: 1, borderTopColor: lux.line, paddingTop: 10, marginTop: 2 },
   grandLbl: { fontFamily: font.bold, fontSize: 15, color: lux.ink },
   grandVal: { fontFamily: font.serif, fontSize: 25, color: lux.emeraldDeep },
-  footerBar: {
-    backgroundColor: lux.sageBand, borderTopWidth: 1, borderTopColor: lux.sageLine,
-  },
-  footerRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 16, paddingVertical: 12 },
+  footerRow: { flexDirection: 'row', gap: 10, paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
   draftBtn: {
-    height: 48, paddingHorizontal: 16, borderRadius: 14, backgroundColor: lux.white,
+    height: FOOT.btn, paddingHorizontal: 16, borderRadius: FOOT.radius, backgroundColor: lux.white,
     borderWidth: 1, borderColor: '#C5D8CD', alignItems: 'center', justifyContent: 'center',
   },
   draftTxt: { fontFamily: font.bold, fontSize: 13, color: lux.ink },
   saveBtn: {
-    flex: 1, height: 48, borderRadius: 14, backgroundColor: lux.emerald,
+    flex: 1, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.emerald,
     alignItems: 'center', justifyContent: 'center',
   },
   saveTxt: { fontFamily: font.bold, fontSize: 14, color: '#FFFFFF' },

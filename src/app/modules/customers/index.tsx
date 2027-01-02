@@ -4,10 +4,10 @@
  * and Clone / Email / Call / WhatsApp / Edit / Delete actions.
  */
 import * as Haptics from 'expo-haptics';
-import { Stack, router } from 'expo-router';
+import { Stack, router, useFocusEffect } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, Alert, Image, Linking, RefreshControl, StyleSheet,
+  ActivityIndicator, Alert, Linking, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
@@ -15,7 +15,7 @@ import {
   getCustomerDetail, getCustomerProfileTab, getCustomerStatementTab, getCustomerStats,
   getCustomerTags, getCustomerTypes, getCustomersPage, toggleCustomerStatus,
 } from '@/lib/api';
-import { fmtIndian, font, lux, luxShadow } from '@/lib/appTheme';
+import { fmtIndian, font, lux, luxShadow, toDecimalText } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { CustomerGroupsView } from '@/lib/CustomerGroupsView';
@@ -29,6 +29,7 @@ import {
 } from '@/lib/DetailSheet';
 import { ExportFormat, ExportSheet, exportAndSaveFile } from '@/lib/exportClient';
 import { avatarTone, compactInr, initialsOf } from '@/lib/invoiceKit';
+import { RowAvatar } from '@/lib/RowAvatar';
 import {
   ModuleEmptyState, ModuleHeader, SearchFilterRow, StatsRibbon, StatsRibbonItem,
   moduleStyles as ms,
@@ -36,7 +37,7 @@ import {
 import {
   EMPTY_PARTY_FILTER, PartyFilterSheet, PartyFilterState, countPartyFilters,
 } from '@/lib/PartyFilterSheet';
-import { PartyFormSheet } from '@/lib/PartyFormSheet';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
@@ -163,10 +164,13 @@ export default function CustomersScreen() {
   };
 
   /* Add / Edit / Clone form state */
-  const [formOpen, setFormOpen] = useState(false);
-  const [cloneMode, setCloneMode] = useState(false);
-  const [editUID, setEditUID] = useState<number | undefined>(undefined);
-  const [editData, setEditData] = useState<PartyDetailData | null>(null);
+  const hasMounted = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      if (hasMounted.current) fetchPage(1, true);
+      hasMounted.current = true;
+    }, [fetchPage]),
+  );
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
@@ -348,7 +352,6 @@ export default function CustomersScreen() {
     const balType = String(item.ClosingBalanceType ?? 'Debit');
     const isCollect = balType === 'Debit' && bal > 0.01;
     const isPay = balType === 'Credit' && bal > 0.01;
-    const av = avatarTone(name, Number(item.IsActive ?? 1) === 0);
     const rowImages = parseCustomerImages(item);
 
     return (
@@ -356,29 +359,7 @@ export default function CustomersScreen() {
         onPress={() => openDetail(item)}
         style={({ pressed }) => [st.card, pressed && { opacity: 0.88, transform: [{ scale: 0.992 }] }]}
       >
-        {rowImages.length > 0 ? (
-          <Pressable
-            onPress={(e) => {
-              e.stopPropagation();
-              openCarousel(rowImages, name);
-            }}
-            hitSlop={4}
-            style={st.avatarImgWrap}
-            accessibilityRole="button"
-            accessibilityLabel={`Preview ${name} images`}
-          >
-            <Image source={{ uri: rowImages[0].url }} style={st.avatarImg} resizeMode="cover" />
-            {rowImages.length > 1 && (
-              <View style={st.avatarBadge}>
-                <T style={st.avatarBadgeTxt}>{rowImages.length}</T>
-              </View>
-            )}
-          </Pressable>
-        ) : (
-          <View style={[st.avatar, { backgroundColor: av.bg }]}>
-            <T style={[st.avatarTxt, { color: av.fg }]}>{initialsOf(name)}</T>
-          </View>
-        )}
+        <RowAvatar images={rowImages} name={name} inactive={Number(item.IsActive ?? 1) === 0} />
         <View style={st.body}>
           <View style={st.line}>
             <T style={st.name} numberOfLines={1}>{name}</T>
@@ -463,7 +444,7 @@ export default function CustomersScreen() {
                   if (mainTab === 'groups') {
                     setGroupCreateTick((n) => n + 1);
                   } else {
-                    setCloneMode(false); setEditUID(undefined); setEditData(null); setFormOpen(true);
+                    router.push('/modules/customers/new');
                   }
                 }}
                 style={({ pressed }) => [st.hdrNewBtn, pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] }]}
@@ -661,13 +642,9 @@ export default function CustomersScreen() {
                       Alert.alert('Please wait', 'Customer details are still loading.');
                       return;
                     }
+                    const cloneUid = String(selectedRow.CustomerUID);
                     setSelectedRow(null);
-                    setTimeout(() => {
-                      setCloneMode(true);
-                      setEditUID(undefined);
-                      setEditData(snapshot);
-                      setFormOpen(true);
-                    }, 180);
+                    router.push({ pathname: '/modules/customers/edit/[uid]', params: { uid: cloneUid, clone: '1' } });
                   }}
                   style={st.smIconBtn}
                   accessibilityLabel="Clone customer"
@@ -693,15 +670,9 @@ export default function CustomersScreen() {
               {canEdit && (
                 <Pressable
                   onPress={() => {
-                    const uid = Number(selectedRow.CustomerUID);
-                    const dSnapshot = detail;
+                    const uid = String(selectedRow.CustomerUID);
                     setSelectedRow(null);
-                    setTimeout(() => {
-                      setCloneMode(false);
-                      setEditUID(uid);
-                      setEditData(dSnapshot);
-                      setFormOpen(true);
-                    }, 180);
+                    router.push({ pathname: '/modules/customers/edit/[uid]', params: { uid } });
                   }}
                   style={df.btnPrimary}
                 >
@@ -763,7 +734,7 @@ export default function CustomersScreen() {
               <DetailInfoRow icon="call-outline" label="Work Phone" value={d.WorkPhone || d.LandlineNumber} divided />
               <DetailInfoRow icon="shield-checkmark-outline" label="GSTIN" value={d.GSTIN} divided />
               <DetailInfoRow icon="card-outline" label="PAN" value={d.PANNumber} divided />
-              <DetailInfoRow icon="pricetag-outline" label="Default Discount" value={Number(d.DiscountPercent ?? 0) > 0 ? `${d.DiscountPercent}%` : ''} divided />
+              <DetailInfoRow icon="pricetag-outline" label="Default Discount" value={Number(d.DiscountPercent ?? 0) > 0 ? `${toDecimalText(d.DiscountPercent, 0)}%` : ''} divided />
             </DetailSection>
 
             {(detail?.BillingAddr || detail?.ShippingAddr) && (
@@ -833,7 +804,6 @@ export default function CustomersScreen() {
         visible={carouselOpen}
         images={carouselImages}
         title={carouselTitle}
-        intervalMs={3000}
         onClose={() => setCarouselOpen(false)}
       />
 
@@ -846,6 +816,8 @@ export default function CustomersScreen() {
         customerTypes={filterCustTypes}
         tags={filterTags}
         onApply={(next) => {
+          // Unchanged filter triggers no reload, so the loader would never stop
+          if (JSON.stringify(next) === JSON.stringify(filterState)) return;
           setRows([]);
           setTotal(0);
           setLoading(true);
@@ -863,18 +835,6 @@ export default function CustomersScreen() {
         onClose={() => setExportOpen(false)}
       />
 
-      {!!session && (
-        <PartyFormSheet
-          visible={formOpen}
-          role="customer"
-          session={session}
-          editUID={editUID}
-          editData={editData}
-          cloneMode={cloneMode}
-          onClose={() => setFormOpen(false)}
-          onSaved={() => fetchPage(1, true)}
-        />
-      )}
     </View>
   );
 }
@@ -948,25 +908,6 @@ const st = StyleSheet.create({
     backgroundColor: lux.white, borderRadius: 17, paddingVertical: 11, paddingHorizontal: 13,
     flexDirection: 'row', alignItems: 'center', gap: 11, borderWidth: 1, borderColor: lux.line, ...luxShadow,
   },
-  avatar: { width: 40, height: 40, borderRadius: 13, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
-  avatarImgWrap: { width: 40, height: 40, borderRadius: 13, position: 'relative', flexShrink: 0 },
-  avatarImg: { width: 40, height: 40, borderRadius: 13, backgroundColor: '#EDF1EE' },
-  avatarBadge: {
-    position: 'absolute',
-    right: -4,
-    bottom: -4,
-    minWidth: 16,
-    height: 16,
-    borderRadius: 8,
-    paddingHorizontal: 3,
-    backgroundColor: lux.emerald,
-    borderWidth: 1.5,
-    borderColor: lux.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  avatarBadgeTxt: { fontFamily: font.bold, fontSize: 8.5, color: '#FFFFFF' },
-  avatarTxt: { fontSize: 13, fontFamily: font.bold },
   body: { flex: 1, minWidth: 0, gap: 3 },
   line: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   name: { flex: 1, fontSize: 14, fontFamily: font.bold, color: lux.ink },
@@ -979,6 +920,6 @@ const st = StyleSheet.create({
   actions: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   iconAct: { width: 26, height: 26, borderRadius: 8, backgroundColor: lux.sageTint, alignItems: 'center', justifyContent: 'center' },
   bankDiv: { borderTopWidth: 1, borderTopColor: '#EDF1EE', paddingTop: 8, marginTop: 6 },
-  delBtn: { width: 40, height: 44, borderRadius: 12, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
-  smIconBtn: { width: 40, height: 44, borderRadius: 12, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 40, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  smIconBtn: { width: 40, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
 });

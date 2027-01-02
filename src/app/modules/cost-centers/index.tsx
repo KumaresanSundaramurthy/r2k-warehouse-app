@@ -24,6 +24,7 @@ import { FormField, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormShe
 import {
   ModuleEmptyState, ModuleHeader, SearchFilterRow, moduleStyles as ms,
 } from '@/lib/ModuleUI';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { FlatList, Ionicons, Pressable, View } from '@/lib/ThemeUI';
@@ -323,5 +324,5 @@ const st = StyleSheet.create({
   netTxt: { fontFamily: font.bold, fontSize: 14 },
   pill: { paddingHorizontal: 8, paddingVertical: 2.5, borderRadius: 999 },
   pillTxt: { fontFamily: font.bold, fontSize: 10 },
-  delBtn: { width: 44, height: 46, borderRadius: 13, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 44, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
 });

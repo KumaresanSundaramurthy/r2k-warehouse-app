@@ -1,3 +1,4 @@
+import { Platform } from 'react-native';
 import { getItem, setItem, removeItem } from './storage';
 import { API_BASE_URL, REQUEST_TIMEOUT_MS } from './config';
 
@@ -7,10 +8,12 @@ const TOKEN_KEY = 'r2k.auth.token';
 export class ApiError extends Error {
   status: number;
   tokenExpired: boolean;
-  constructor(message: string, status = 0, tokenExpired = false) {
+  data: Record<string, any>;
+  constructor(message: string, status = 0, tokenExpired = false, data: Record<string, any> = {}) {
     super(message);
     this.status = status;
     this.tokenExpired = tokenExpired;
+    this.data = data;
   }
 }
 
@@ -41,7 +44,7 @@ export const clearToken = async () => {
 type ApiResult = Record<string, any>;
 
 /** The ERP API answers {Error:false, ...} on success, {Error:true, Message} on failure. */
-async function request(path: string, opts: { method?: string; query?: Record<string, unknown>; body?: Record<string, unknown> } = {}): Promise<ApiResult> {
+async function request(path: string, opts: { method?: string; query?: Record<string, unknown>; body?: Record<string, unknown>; timeoutMs?: number } = {}): Promise<ApiResult> {
   let url = API_BASE_URL.replace(/\/+$/, '') + '/' + path.replace(/^\/+/, '');
   if (opts.query) {
     const parts: string[] = [];
@@ -53,7 +56,7 @@ async function request(path: string, opts: { method?: string; query?: Record<str
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? REQUEST_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetch(url, {
@@ -84,7 +87,11 @@ async function request(path: string, opts: { method?: string; query?: Record<str
     if (expired) onUnauthorized();
     throw new ApiError(json.message || json.Message || 'Session expired. Please sign in again.', 401, expired);
   }
-  if (!res.ok) throw new ApiError(json.message || json.Message || `Request failed (${res.status})`, res.status);
+  if (!res.ok) {
+    // Validation errors arrive as a list of messages
+    const msg = Array.isArray(json.message) ? json.message.join(', ') : json.message || json.Message;
+    throw new ApiError(msg || `Request failed (${res.status})`, res.status, false, json);
+  }
   if (json.Error) throw new ApiError(json.Message || 'Something went wrong.', res.status);
   return json;
 }
@@ -167,9 +174,9 @@ export type IdentifiedUser = {
 };
 
 /** Org logo + whether the org requires the OTP step (the CI3 login page reads the same). */
-export async function getLoginConfig(): Promise<{ orgLogo: string; twoStepLogin: boolean }> {
+export async function getLoginConfig(): Promise<{ orgLogo: string; twoStepLogin: boolean; supportEmail: string }> {
   const r = await request('api/auth/login/config');
-  return { orgLogo: r.orgLogo ?? '', twoStepLogin: !!r.twoStepLogin };
+  return { orgLogo: r.orgLogo ?? '', twoStepLogin: !!r.twoStepLogin, supportEmail: r.supportEmail ?? '' };
 }
 
 /** Step 1 - validates the account exists, is not locked/expired/email-blocked. */
@@ -195,7 +202,41 @@ export async function verifyOtp(loginToken: string, otp: string) {
   return r as { token?: string; expiresIn?: number; nextStep?: string; message?: string };
 }
 
-/** nextStep values that cannot continue inside the warehouse app, as a message. */
+/* -- Signup (public) -- */
+
+export type SignupFormData = {
+  states: Array<{ name: string; iso2: string }>;
+  timezones: Array<{ TimezoneUID: number | string; Timezone: string; GmtOffset?: string; CountryCode?: string }>;
+  plans: Array<{ SectorPlanUID: number | string; PlanName: string; DurationDays: number | string; MaxUsers?: number | string; MaxBranches?: number | string }>;
+};
+
+export async function getSignupFormData(): Promise<SignupFormData> {
+  const r = await request('api/auth/app-signup/form-data');
+  return { states: r.states ?? [], timezones: r.timezones ?? [], plans: r.plans ?? [] };
+}
+
+export async function isSignupValueFree(field: 'email' | 'mobile' | 'username' | 'gstin', value: string): Promise<boolean> {
+  const r = await request('api/auth/app-signup/check', { query: { field, value } });
+  return !!r.available;
+}
+
+export async function sendSignupOtp(email: string): Promise<{ cooldown: number }> {
+  const r = await request('api/auth/app-signup/send-otp', { body: { email } });
+  return { cooldown: Number(r.cooldown ?? 60) };
+}
+
+export async function verifySignupOtp(email: string, otp: string): Promise<string> {
+  const r = await request('api/auth/app-signup/verify-otp', { body: { email, otp } });
+  return String(r.verifyToken ?? '');
+}
+
+/** Creating the organisation seeds menus and settings, so it gets a longer timeout. */
+export async function registerOrganisation(form: Record<string, unknown>) {
+  const r = await request('api/auth/app-signup/register', { body: form, timeoutMs: 60000 });
+  return r as { token?: string; nextStep?: string; Message?: string };
+}
+
+/** nextStep values that cannot continue inside the R2K One app, as a message. */
 export function blockedNextStepMessage(nextStep?: string): string | null {
   const why: Record<string, string> = {
     FORCE_PASSWORD_CHANGE: 'Your password expired (180-day rule). Change it on the website first.',
@@ -231,6 +272,8 @@ export type StockRow = {
   SellingPrice?: number;
   PurchasePrice?: number;
   ProductType?: string;
+  IsActive?: number;
+  AttachmentsJson?: string;
 };
 
 const ctx = (session: Session) => ({
@@ -275,6 +318,18 @@ export async function getPendingCounts(session: Session): Promise<Record<string,
 export async function getRecentTransactions(session: Session): Promise<RecentTx[]> {
   const r = await request('api/dashboard/getRecentTransactions', { query: dashCtx(session) });
   return (r.RecentTransactions ?? []) as RecentTx[];
+}
+
+/* Items list, the same API as the website's Products page: newest first, with images. */
+export async function getProductListPage(session: Session, pageNo: number, filter: Record<string, unknown>, rowLimit = 25) {
+  const r = await request(`api/products/getProductList/${pageNo}`, {
+    query: { orgId: session.Org.OrgUID, RowLimit: rowLimit, Filter: filter },
+  });
+  return {
+    rows: ((r.Data ?? []) as Array<Record<string, any>>).map((p) => ({ ...p, UnitName: p.PUShortName }) as StockRow),
+    total: Number(r.TotalCount ?? 0),
+    pageNo: Number(r.PageNo ?? pageNo),
+  };
 }
 
 export async function getStockPage(session: Session, pageNo: number, filter: Record<string, unknown>, rowLimit = 25) {
@@ -698,7 +753,12 @@ export async function searchInvoiceProducts(session: Session, term: string, cate
   const r = await request('api/transactions/searchTransProducts', {
     query: { orgId: session.Org.OrgUID, term: term.trim(), categuid: categoryUID },
   });
-  return ((r.Lists ?? []) as InvoiceProduct[]).map((p) => ({
+  return ((r.Lists ?? []) as InvoiceProduct[]).map(toInvoiceProduct);
+}
+
+/* The services send numbers as text in places; the forms need real numbers */
+function toInvoiceProduct(p: InvoiceProduct): InvoiceProduct {
+  return {
     ...p,
     id: Number(p.id),
     unitPrice: Number(p.unitPrice ?? 0),
@@ -707,20 +767,57 @@ export async function searchInvoiceProducts(session: Session, term: string, cate
     cgstPercent: Number(p.cgstPercent ?? 0),
     sgstPercent: Number(p.sgstPercent ?? 0),
     igstPercent: Number(p.igstPercent ?? 0),
-  }));
+  };
+}
+
+/*
+ * A just-created product, as the transaction picker would return it (with its unit and price flags).
+ * The create response is the fallback: it has everything needed except the unit.
+ */
+export async function findCreatedProduct(session: Session, created: InvoiceProduct) {
+  const fallback = toInvoiceProduct(created);
+  try {
+    const list = await searchInvoiceProducts(session, fallback.itemName);
+    return list.find((p) => p.id === fallback.id) ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 /** Create (addInvoice) or update (updateInvoice). Returns the saved invoice uid. */
-export async function saveInvoice(session: Session, payload: Record<string, unknown>, transUID?: number) {
+export async function saveInvoice(session: Session, payload: Record<string, unknown>, transUID?: number, files: LocalUploadFile[] = []) {
   const path = transUID && transUID > 0 ? 'api/invoices/updateInvoice' : 'api/invoices/addInvoice';
-  const r = await request(path, {
-    body: { ...ctx(session), ...(transUID && transUID > 0 ? { TransUID: transUID } : {}), ...payload },
-  });
+  const body = { ...ctx(session), ...(transUID && transUID > 0 ? { TransUID: transUID } : {}), ...payload };
+  let r: ApiResult;
+  if (files.length > 0) {
+    const fd = new FormData();
+    appendFormPayload(fd, body);
+    for (const f of files) fd.append('AttachFiles[]', { uri: f.uri, name: f.name, type: f.mime } as any);
+    r = await requestMultipart(path, fd);
+  } else {
+    r = await request(path, { body });
+  }
   return {
     transUID: Number(r.TransUID ?? transUID ?? 0),
     token: String(r.Token ?? ''),
     message: String(r.Message ?? ''),
   };
+}
+
+export type TransSignature = {
+  SignatureUID: number | string;
+  Label?: string | null;
+  SignatureType?: string | null;
+  ImgSrc?: string | null;
+  IsDefault?: number | string;
+};
+
+/** The signed-in user's signatures, as the CI3 transaction forms list them. */
+export async function getTransSignatures(session: Session) {
+  const r = await request('api/profile/getSignaturesJson', {
+    query: { orgId: session.Org.OrgUID, userId: session.User.UserUID },
+  });
+  return (r.Data ?? []) as TransSignature[];
 }
 
 export async function recordInvoicePayment(
@@ -1090,18 +1187,48 @@ export type PriceListRow = {
   PriceListUID: number | string;
   ProductUID: number | string;
   VendorUID: number | string;
+  BranchUID?: number | string;
   ItemName?: string | null;
   SKU?: string | null;
+  ProductDescription?: string | null;
   VendorName?: string | null;
   PurchasePrice?: number | string;
   IsPurchasePriceIncl?: number | string;
   TaxPct?: number | string;
+  CGSTAmt?: number | string;
+  SGSTAmt?: number | string;
+  IGSTAmt?: number | string;
   Qty?: number | string;
   Unit?: string | null;
+  DiscountPct?: number | string;
+  DiscountAmt?: number | string;
   TotalAmt?: number | string;
   HSNCode?: string | null;
+  VariantUID?: number | string | null;
+  LastTransUID?: number | string | null;
   LastUniqueNumber?: string | null;
   LastPurchaseDate?: string | null;
+  FinancialYear?: string | null;
+  CreatedOn?: string | null;
+  UpdatedOn?: string | null;
+  UpdatedByName?: string | null;
+};
+
+export type PriceHistoryRow = {
+  PriceLogUID: number | string;
+  EntryDate?: string | null;
+  PurchasePrice?: number | string;
+  Qty?: number | string;
+  Unit?: string | null;
+  TaxAmt?: number | string | null;
+  PreviousPrice?: number | string | null;
+  PriceDiff?: number | string | null;
+  PriceDiffPct?: number | string | null;
+  Direction?: string | null;
+  Source?: string | null;
+  TransactionUID?: number | string | null;
+  Remarks?: string | null;
+  CreatedAt?: string | null;
 };
 
 export async function getPriceListPage(session: Session, pageNo: number, search = '', rowLimit = 25) {
@@ -1111,6 +1238,21 @@ export async function getPriceListPage(session: Session, pageNo: number, search 
   });
   return {
     rows: (r.Data ?? []) as PriceListRow[],
+    total: Number(r.TotalCount ?? 0),
+    pageNo: Number(r.PageNo ?? pageNo),
+  };
+}
+
+export async function getPurchasePriceListDetail(session: Session, priceListUID: number, pageNo = 1, rowLimit = 25) {
+  const path = pageNo <= 1
+    ? `api/purchasepricelist/view/${priceListUID}`
+    : `api/purchasepricelist/getDetailPageData/${priceListUID}`;
+  const r = await request(path, {
+    query: { orgId: session.Org.OrgUID, RowLimit: rowLimit, ...(pageNo > 1 ? { PageNo: pageNo } : {}) },
+  });
+  return {
+    entry: (r.Entry ?? null) as PriceListRow | null,
+    history: (r.Data ?? []) as PriceHistoryRow[],
     total: Number(r.TotalCount ?? 0),
     pageNo: Number(r.PageNo ?? pageNo),
   };
@@ -1351,17 +1493,120 @@ export async function getOrganisationDetails(session: Session) {
     org: (r.EditOrgData ?? {}) as Record<string, any>,
     billing: (r.BillOrgAddrData ?? null) as Record<string, any> | null,
     shipping: (r.ShipOrgAddrList ?? []) as Array<Record<string, any>>,
+    maxShipping: Number(r.MaxShippingAddr ?? 5),
   };
 }
 
-export async function getBranchesPage(session: Session, pageNo = 1, rowLimit = 30) {
+export type OrgLookupOption = { id: number; name: string };
+
+export async function getOrgBusinessTypes(): Promise<OrgLookupOption[]> {
+  const r = await request('api/organisation/getBusinessTypes');
+  const list = Array.isArray(r.Data) ? r.Data : [];
+  return list.map((it: Record<string, any>) => ({
+    id: Number(it.OrgBussTypeUID ?? 0),
+    name: String(it.Name ?? ''),
+  }));
+}
+
+export async function getOrgIndustryTypes(): Promise<OrgLookupOption[]> {
+  const r = await request('api/organisation/getIndustryTypes');
+  const list = Array.isArray(r.Data) ? r.Data : [];
+  return list.map((it: Record<string, any>) => ({
+    id: Number(it.OrgIndTypeUID ?? 0),
+    name: String(it.Name ?? ''),
+  }));
+}
+
+export async function getOrgBusRegTypes(): Promise<OrgLookupOption[]> {
+  const r = await request('api/organisation/getBusRegTypes');
+  const list = Array.isArray(r.Data) ? r.Data : [];
+  return list.map((it: Record<string, any>) => ({
+    id: Number(it.OrgBusRegTypeUID ?? 0),
+    name: String(it.Name ?? ''),
+  }));
+}
+
+export async function updateOrganisationForm(
+  session: Session,
+  payload: Record<string, unknown>,
+  logoFile?: LocalUploadFile | null,
+) {
+  const full = {
+    orgId: session.Org.OrgUID,
+    userId: session.User.UserUID,
+    OrgUID: session.Org.OrgUID,
+    ...payload,
+  };
+  if (logoFile) {
+    const fd = new FormData();
+    appendFormPayload(fd, full);
+    fd.append('UploadImage', { uri: logoFile.uri, name: logoFile.name, type: logoFile.mime } as any);
+    return requestMultipart('api/organisation/updateOrgForm', fd);
+  }
+  return request('api/organisation/updateOrgForm', { body: full });
+}
+
+export async function getBranchesPage(session: Session, pageNo = 1, rowLimit = 30, search = '') {
+  const filter = search.trim() ? { Search: search.trim() } : {};
   const r = await request(`api/branches/getPageDetails/${pageNo}`, {
-    query: { orgId: session.Org.OrgUID, RowLimit: rowLimit },
+    query: { orgId: session.Org.OrgUID, RowLimit: rowLimit, ...(search.trim() ? { Filter: JSON.stringify(filter) } : {}) },
   });
   return {
     rows: (r.Data ?? []) as Array<Record<string, any>>,
     total: Number(r.TotalCount ?? 0),
   };
+}
+
+export type BranchTypeItem = { BranchTypeUID: number; Name: string };
+
+export async function getBranchTypes(): Promise<BranchTypeItem[]> {
+  const r = await request('api/branches/getBranchTypes');
+  const list = Array.isArray(r.Data) ? r.Data : [];
+  return list.map((it: Record<string, any>) => ({
+    BranchTypeUID: Number(it.BranchTypeUID ?? 0),
+    Name: String(it.Name ?? ''),
+  }));
+}
+
+export async function saveBranch(session: Session, payload: Record<string, unknown>) {
+  return request('api/branches/save', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      ...payload,
+    },
+  });
+}
+
+export async function toggleBranchStatus(session: Session, branchUID: number, currentIsActive: number) {
+  return request('api/branches/toggleStatus', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      BranchUID: branchUID,
+      IsActive: currentIsActive ? 1 : 0,
+    },
+  });
+}
+
+export async function setBranchHeadOffice(session: Session, branchUID: number) {
+  return request('api/branches/setHeadOffice', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      BranchUID: branchUID,
+    },
+  });
+}
+
+export async function deleteBranch(session: Session, branchUID: number) {
+  return request('api/branches/delete', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      BranchUID: branchUID,
+    },
+  });
 }
 
 export async function getUsersPage(session: Session, pageNo = 1, search = '', rowLimit = 30) {
@@ -1376,9 +1621,259 @@ export async function getUsersPage(session: Session, pageNo = 1, search = '', ro
   };
 }
 
+export async function getUsersPageData(session: Session, status = 'all') {
+  const r = await request('api/users/getPageData', {
+    query: { orgId: session.Org.OrgUID, userId: session.User.UserUID, status },
+  });
+  return {
+    roles: (r.RolesList ?? []) as Array<Record<string, any>>,
+    departments: (r.DepartmentList ?? []) as Array<Record<string, any>>,
+    designations: (r.DesignationList ?? []) as Array<Record<string, any>>,
+    branches: (r.BranchesList ?? []) as Array<Record<string, any>>,
+    nextEmpCode: String(r.NextEmpCode ?? ''),
+    stats: (r.StaffStats ?? {}) as Record<string, any>,
+    canSeeSalary: !!r.CanSeeSalary,
+    initStatus: String(r.InitStatus ?? 'All'),
+  };
+}
+
+export async function getUsersFilteredPage(
+  session: Session,
+  pageNo: number,
+  filter: { EmpStatus?: string; LoginAccess?: string | number; DeptUIDs?: number[]; Name?: string } = {},
+  rowLimit = 30,
+) {
+  const r = await request(`api/users/getPageDetails/${pageNo}`, {
+    query: { orgId: session.Org.OrgUID, userId: session.User.UserUID, RowLimit: rowLimit, Filter: JSON.stringify(filter) },
+  });
+  return {
+    rows: (r.Data ?? []) as Array<Record<string, any>>,
+    total: Number(r.TotalCount ?? 0),
+    pageNo: Number(r.PageNo ?? pageNo),
+    stats: (r.Stats ?? {}) as Record<string, any>,
+  };
+}
+
+export async function getUserDetail(session: Session, userUID: number) {
+  const r = await request('api/users/getUserDetail', {
+    query: { orgId: session.Org.OrgUID, userId: session.User.UserUID, UserUID: userUID },
+  });
+  return {
+    data: (r.Data ?? null) as Record<string, any> | null,
+    attachments: (r.Attachments ?? []) as Array<Record<string, any>>,
+    branchAccess: (r.BranchAccess ?? []) as Array<Record<string, any>>,
+  };
+}
+
+export async function saveUser(session: Session, payload: Record<string, unknown>) {
+  return request('api/users/saveUser', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      branchId: session.Org.BranchUID || 1,
+      ...payload,
+    },
+  });
+}
+
+/** NOTE: NestJS `api/users/toggleStatus` takes the NEW `IsActive` value (1 or 0). */
+export async function toggleUserStatus(session: Session, userUID: number, newIsActive: 0 | 1) {
+  return request('api/users/toggleStatus', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      UserUID: userUID,
+      IsActive: newIsActive,
+    },
+  });
+}
+
+export async function saveUserAttachment(session: Session, targetUserUID: number, file: LocalUploadFile, docType = 'General') {
+  const fd = new FormData();
+  appendFormPayload(fd, {
+    orgId: session.Org.OrgUID,
+    userId: session.User.UserUID,
+    UserUID: targetUserUID,
+    DocType: docType || 'General',
+  });
+  fd.append('AttachFile', { uri: file.uri, name: file.name, type: file.mime } as any);
+  return requestMultipart('api/users/saveUserAttachment', fd);
+}
+
+export async function deleteUserAttachment(session: Session, targetUserUID: number, attachUID: number) {
+  return request('api/users/deleteUserAttachment', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      UserUID: targetUserUID,
+      AttachUID: attachUID,
+    },
+  });
+}
+
+/* ── Roles & Permissions (`api/roles/*`) ── */
+/*
+ * The services join each menu to its module by URL, so a URL shared by two modules
+ * returns that menu twice. Keep one row per menu, preferring the one that has tabs.
+ */
+function oneRowPerMenu(rows: Array<Record<string, any>>, idKey: 'MainMenuUID' | 'SubMenuUID') {
+  const byId = new Map<number, Record<string, any>>();
+  for (const row of rows) {
+    const id = Number(row[idKey]);
+    const kept = byId.get(id);
+    if (!kept || (Number(row.HasTabs ?? 0) === 1 && Number(kept.HasTabs ?? 0) !== 1)) byId.set(id, row);
+  }
+  return Array.from(byId.values());
+}
+
+export async function getRolesPageData(session: Session) {
+  const r = await request('api/roles/getPageData', {
+    query: { orgId: session.Org.OrgUID },
+  });
+  return {
+    roles: (r.RolesList ?? []) as Array<Record<string, any>>,
+    mainMenus: oneRowPerMenu((r.AllMainMenus ?? []) as Array<Record<string, any>>, 'MainMenuUID'),
+    subMenus: oneRowPerMenu((r.AllSubMenus ?? []) as Array<Record<string, any>>, 'SubMenuUID'),
+  };
+}
+
+export async function getRolePermissions(session: Session, roleUID: number) {
+  const r = await request('api/roles/getRolePermissions', {
+    query: { orgId: session.Org.OrgUID, RoleUID: roleUID },
+  });
+  const d = (r.Data ?? {}) as Record<string, any>;
+  return {
+    main: (d.main ?? []) as Array<Record<string, any>>,
+    sub: (d.sub ?? []) as Array<Record<string, any>>,
+  };
+}
+
+export async function saveRole(session: Session, payload: Record<string, unknown>) {
+  return request('api/roles/saveRole', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      branchId: session.Org.BranchUID || 1,
+      ...payload,
+    },
+  });
+}
+
+export async function saveRolePermissions(
+  session: Session,
+  roleUID: number,
+  mainMenus: Array<{ MainMenuUID: number; CanView: 0 | 1 }>,
+  subMenus: Array<{ SubMenuUID: number; CanView: 0 | 1 }>,
+) {
+  return request('api/roles/saveRolePermissions', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      RoleUID: roleUID,
+      MainMenus: JSON.stringify(mainMenus),
+      SubMenus: JSON.stringify(subMenus),
+    },
+  });
+}
+
+export async function getRoleModuleActionsList(session: Session, roleUID: number, moduleUID: number) {
+  const r = await request('api/roles/getModuleActions', {
+    query: { orgId: session.Org.OrgUID, RoleUID: roleUID, ModuleUID: moduleUID },
+  });
+  return (r.Data ?? []) as Array<Record<string, any>>;
+}
+
+export async function saveRoleModuleActions(
+  session: Session,
+  roleUID: number,
+  moduleActions: Array<{ OrgModuleActionUID: number; IsEnabled: 0 | 1 }>,
+) {
+  return request('api/roles/saveRoleModuleActions', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      RoleUID: roleUID,
+      ModuleActions: JSON.stringify(moduleActions),
+    },
+  });
+}
+
+export async function getRoleTabsList(session: Session, roleUID: number, moduleUID: number) {
+  const r = await request('api/roles/getRoleTabs', {
+    query: { orgId: session.Org.OrgUID, RoleUID: roleUID, ModuleUID: moduleUID },
+  });
+  return (r.Data ?? []) as Array<Record<string, any>>;
+}
+
+export async function saveRoleTabs(
+  session: Session,
+  roleUID: number,
+  tabs: Array<{ ModuleUID: number; CanView: 0 | 1 }>,
+) {
+  return request('api/roles/saveRoleTabs', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      RoleUID: roleUID,
+      Tabs: JSON.stringify(tabs),
+    },
+  });
+}
+
+export async function deleteRole(session: Session, roleUID: number) {
+  return request('api/roles/deleteRole', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      RoleUID: roleUID,
+    },
+  });
+}
+
 export async function getBankList(session: Session) {
   const r = await request('api/settings/getBankList', { query: { orgId: session.Org.OrgUID } });
   return (r.Data ?? []) as Array<Record<string, any>>;
+}
+
+/* Settings → Bank & Cash (same services endpoints the CI3 page uses) */
+const bankCtx = (session: Session) => ({ orgId: session.Org.OrgUID, userId: session.User.UserUID });
+
+export async function getBankBalance(session: Session, bankUID: number) {
+  const r = await request('api/settings/getBankBalance', { query: { ...bankCtx(session), BankAccountUID: bankUID } });
+  return Number(r.Balance ?? 0);
+}
+
+export async function getBankDetail(session: Session, bankUID: number) {
+  const r = await request('api/settings/getBankDetail', { query: { ...bankCtx(session), BankAccountUID: bankUID } });
+  return (r.Data ?? {}) as Record<string, any>;
+}
+
+export async function saveBankDetail(session: Session, payload: Record<string, unknown>) {
+  return request('api/settings/saveBankDetail', { body: { ...bankCtx(session), ...payload } });
+}
+
+export async function setCashOpeningBalance(session: Session, amount: number) {
+  return request('api/settings/setCashOpeningBalance', { body: { ...bankCtx(session), OpeningBalance: amount } });
+}
+
+export async function setDefaultBank(session: Session, bankUID: number) {
+  return request('api/settings/setDefaultBank', { body: { ...bankCtx(session), BankAccountUID: bankUID } });
+}
+
+export async function deleteBankDetail(session: Session, bankUID: number) {
+  return request('api/settings/deleteBankDetail', { body: { ...bankCtx(session), BankAccountUID: bankUID } });
+}
+
+export async function transferFunds(session: Session, payload: Record<string, unknown>) {
+  return request('api/settings/transferFunds', { body: { ...bankCtx(session), ...payload } });
+}
+
+/* Public IFSC directory the CI3 form uses; only the code is sent */
+export async function lookupIfsc(ifsc: string) {
+  const res = await fetch(`https://ifsc.razorpay.com/${encodeURIComponent(ifsc)}`);
+  if (!res.ok) return null;
+  const d = await res.json();
+  return d?.BANK ? { bank: String(d.BANK), branch: String(d.BRANCH ?? '') } : null;
 }
 
 export async function getGeneralSettingsData(session: Session) {
@@ -1426,14 +1921,143 @@ export async function getActivityLogPage(session: Session, pageNo = 1, search = 
   };
 }
 
-export async function getDriveItems(session: Session, parentUID = 0) {
-  const r = await request('api/mydrive/getItems', {
-    query: { orgId: session.Org.OrgUID, userId: session.User.UserUID, ParentUID: parentUID },
+export type DriveItem = {
+  uid: number;
+  type: 'Folder' | 'File';
+  name: string;
+  size: number | null;
+  mime: string | null;
+  path: string | null;
+  url: string | null;
+  createdOn: string | null;
+};
+
+export type DriveBreadcrumb = {
+  DriveItemUID: number;
+  ItemName: string;
+};
+
+export async function getDrivePageData(session: Session) {
+  const r = await request('api/mydrive/getPageData', {
+    query: { orgId: session.Org.OrgUID, userId: session.User.UserUID },
   });
   return {
-    items: (r.Items ?? []) as Array<Record<string, any>>,
+    isAdmin: !!r.IsAdmin,
+    currentUserUID: Number(r.CurrentUserUID ?? session.User.UserUID),
+    quotaBytes: Number(r.QuotaBytes ?? 104857600),
+    orgUsers: (r.OrgUsers ?? []) as Array<{ UserUID: number; FullName: string }>,
+    cdnUrl: String(r.CdnUrl ?? ''),
+  };
+}
+
+export async function getDriveItems(session: Session, parentUID = 0, viewUserUID?: number) {
+  const r = await request('api/mydrive/getItems', {
+    query: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      ParentUID: parentUID,
+      ...(viewUserUID && viewUserUID > 0 ? { ViewUserUID: viewUserUID } : {}),
+    },
+  });
+  return {
+    items: (r.Items ?? []) as DriveItem[],
+    breadcrumb: (r.Breadcrumb ?? []) as DriveBreadcrumb[],
     usedBytes: Number(r.UsedBytes ?? 0),
     quotaBytes: Number(r.QuotaBytes ?? 104857600),
+  };
+}
+
+export async function createDriveFolder(
+  session: Session,
+  parentUID: number,
+  folderName: string,
+  viewUserUID?: number,
+) {
+  return request('api/mydrive/createFolder', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      ParentUID: parentUID,
+      FolderName: folderName,
+      ...(viewUserUID && viewUserUID > 0 ? { ViewUserUID: viewUserUID } : {}),
+    },
+  });
+}
+
+export async function uploadDriveFiles(
+  session: Session,
+  parentUID: number,
+  files: LocalUploadFile[],
+  viewUserUID?: number,
+) {
+  const fd = new FormData();
+  appendFormPayload(fd, {
+    orgId: session.Org.OrgUID,
+    userId: session.User.UserUID,
+    ParentUID: parentUID,
+    ...(viewUserUID && viewUserUID > 0 ? { ViewUserUID: viewUserUID } : {}),
+  });
+  for (const f of files) {
+    fd.append('Files', { uri: f.uri, name: f.name, type: f.mime } as any);
+  }
+  const r = await requestMultipart('api/mydrive/uploadFile', fd);
+  return {
+    added: Number(r.Added ?? 0),
+    errors: (r.Errors ?? []) as string[],
+    usedBytes: Number(r.UsedBytes ?? 0),
+  };
+}
+
+export async function moveDriveItem(
+  session: Session,
+  driveItemUID: number,
+  newParentUID: number,
+  viewUserUID?: number,
+) {
+  return request('api/mydrive/moveItem', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      DriveItemUID: driveItemUID,
+      NewParentUID: newParentUID,
+      ...(viewUserUID && viewUserUID > 0 ? { ViewUserUID: viewUserUID } : {}),
+    },
+  });
+}
+
+export async function renameDriveItem(
+  session: Session,
+  driveItemUID: number,
+  newName: string,
+  viewUserUID?: number,
+) {
+  return request('api/mydrive/renameItem', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      DriveItemUID: driveItemUID,
+      NewName: newName,
+      ...(viewUserUID && viewUserUID > 0 ? { ViewUserUID: viewUserUID } : {}),
+    },
+  });
+}
+
+export async function deleteDriveItem(
+  session: Session,
+  driveItemUID: number,
+  viewUserUID?: number,
+) {
+  const r = await request('api/mydrive/deleteItem', {
+    body: {
+      orgId: session.Org.OrgUID,
+      userId: session.User.UserUID,
+      DriveItemUID: driveItemUID,
+      ...(viewUserUID && viewUserUID > 0 ? { ViewUserUID: viewUserUID } : {}),
+    },
+  });
+  return {
+    message: String(r.Message ?? 'Deleted.'),
+    usedBytes: Number(r.UsedBytes ?? 0),
   };
 }
 
@@ -1497,7 +2121,7 @@ export async function getGroupsForDropdown(
   session: Session,
 ): Promise<Array<{ GroupUID: number; GroupName: string; GroupCode?: string | null; GroupType?: string | null }>> {
   const r = await request('api/customers/getGroupsForDropdown', { query: { orgId: session.Org.OrgUID } });
-  const raw = Array.isArray(r.Data) ? r.Data : [];
+  const raw = Array.isArray(r.Groups) ? r.Groups : [];
   return raw.map((g: any) => ({
     GroupUID: Number(g?.GroupUID ?? 0),
     GroupName: String(g?.GroupName ?? ''),
@@ -1595,6 +2219,7 @@ export async function getGroupsPage(
   extraFilter: { IsActive?: number; GroupType?: string[] } = {},
 ) {
   const filter = {
+    SortBy: 'CreatedOn',
     ...extraFilter,
     ...(search.trim() ? { SearchAllData: search.trim() } : {}),
   };
@@ -1655,6 +2280,7 @@ export async function getVendorGroupsPage(
   extraFilter: { IsActive?: number; GroupType?: string[] } = {},
 ) {
   const filter = {
+    SortBy: 'CreatedOn',
     ...extraFilter,
     ...(search.trim() ? { SearchAllData: search.trim() } : {}),
   };
@@ -1874,6 +2500,16 @@ export async function getPriceListForEdit(session: Session, uid: number) {
     query: { orgId: session.Org.OrgUID, uid },
   });
   return (r.Data ?? r) as Record<string, any>;
+}
+
+export async function getPriceListVariants(session: Session, productUID: number) {
+  const r = await request('api/products/getProductVariantsForPricelist', {
+    query: { orgId: session.Org.OrgUID, ProductUID: productUID },
+  });
+  return ((r.Variants ?? []) as Array<Record<string, any>>).map((v) => ({
+    uid: Number(v.VariantUID),
+    label: [v.BrandName, v.SizeName].filter(Boolean).join(' / ') || `Variant #${v.VariantUID}`,
+  }));
 }
 
 export async function savePriceList(session: Session, payload: Record<string, unknown>) {
@@ -2314,4 +2950,185 @@ export async function saveUserPreference(session: Session, key: string, value: s
       PreferenceValue: value,
     },
   });
+}
+
+/* 7. Support Ticket System (separate `Support` DB — `api/support/*`) */
+export type SupportTicketStatus = 'Open' | 'InProgress' | 'WaitingOnUser' | 'Resolved' | 'Closed';
+export type SupportTicketPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
+export type SupportTicketCategory = 'Bug' | 'Question' | 'Billing' | 'Feature' | 'DataSync' | 'Printing' | 'Access' | 'Other';
+
+export type SupportAttachment = {
+  AttachUID: number;
+  MessageUID: number | null;
+  FileName: string;
+  FileType: string;
+  FileSize: number;
+  Url: string;
+};
+
+export type SupportMessage = {
+  MessageUID: number;
+  SenderUserUID: number;
+  SenderName: string;
+  SenderType: 'User' | 'Support' | 'System';
+  IsInternalNote?: number;
+  Message: string;
+  CreatedOn: string;
+  Attachments?: SupportAttachment[];
+};
+
+export type SupportTicket = {
+  Images?: { url: string; name: string }[];
+  TicketUID: number;
+  TicketNumber: string;
+  ModuleKey: string;
+  Category: SupportTicketCategory;
+  Priority: SupportTicketPriority;
+  Status: SupportTicketStatus;
+  Source?: string;
+  Subject: string;
+  Description: string;
+  CreatedByUserUID?: number;
+  CreatedByName?: string;
+  AssignedToName?: string | null;
+  UnreadByUser?: number;
+  ReplyCount?: number;
+  SatisfactionRating?: number | null;
+  SatisfactionComment?: string | null;
+  ParentTicketUID?: number | null;
+  MergedIntoTicketUID?: number | null;
+  ClosedOn?: string | null;
+  FirstResponseDueOn?: string | null;
+  ResolutionDueOn?: string | null;
+  LastReplyOn?: string | null;
+  CreatedOn: string;
+};
+
+export type SupportStats = {
+  All: number;
+  Open: number;
+  InProgress: number;
+  WaitingOnUser: number;
+  Resolved: number;
+  Closed: number;
+  Unread: number;
+};
+
+export async function getSupportTickets(
+  _session: Session,
+  params: { status?: string; priority?: string; moduleKey?: string; search?: string; pageNo?: number; rowLimit?: number } = {},
+) {
+  const r = await request('api/support/list', {
+    query: {
+      status: params.status || 'All',
+      priority: params.priority || 'All',
+      ...(params.moduleKey ? { moduleKey: params.moduleKey } : {}),
+      ...(params.search ? { search: params.search } : {}),
+      pageNo: params.pageNo || 1,
+      rowLimit: params.rowLimit || 30,
+    },
+  });
+  return {
+    rows: (r.Data ?? []) as SupportTicket[],
+    total: Number(r.Total ?? 0),
+    stats: (r.Stats ?? { All: 0, Open: 0, InProgress: 0, WaitingOnUser: 0, Resolved: 0, Closed: 0, Unread: 0 }) as SupportStats,
+  };
+}
+
+export async function getSupportTicketDetail(_session: Session, ticketUID: number) {
+  const r = await request(`api/support/detail/${ticketUID}`);
+  return {
+    ticket: r.Ticket as SupportTicket,
+    attachments: (r.Attachments ?? []) as SupportAttachment[],
+    messages: (r.Messages ?? []) as SupportMessage[],
+    events: (r.Events ?? []) as Array<Record<string, any>>,
+  };
+}
+
+const SUPPORT_MIME_BY_EXT: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+};
+
+/** The type the server will accept for this file, or null if it is not allowed. */
+export function supportFileType(file: LocalUploadFile): string | null {
+  if (Object.values(SUPPORT_MIME_BY_EXT).includes(file.mime)) return file.mime;
+  return SUPPORT_MIME_BY_EXT[file.name.split('.').pop()?.toLowerCase() ?? ''] ?? null;
+}
+
+/* PUT the raw file to its signed link. XHR can stream a local `uri` on the phone. */
+async function putSupportFile(url: string, file: LocalUploadFile, type: string): Promise<void> {
+  const body: any = Platform.OS === 'web' ? await (await fetch(file.uri)).blob() : { uri: file.uri };
+  await new Promise<void>((resolve, reject) => {
+    const failed = () => reject(new ApiError(`Could not upload ${file.name}. Please try again.`));
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', url);
+    xhr.setRequestHeader('Content-Type', type);
+    xhr.timeout = 60000;
+    xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : failed());
+    xhr.onerror = failed;
+    xhr.ontimeout = failed;
+    xhr.send(body);
+  });
+}
+
+async function uploadSupportFiles(files: LocalUploadFile[] = []) {
+  if (!files.length) return [];
+  const requested = files.map((f) => ({ fileName: f.name, fileType: supportFileType(f) ?? f.mime, fileSize: Math.max(1, f.size || 1) }));
+  const r = await request('api/support/presignUpload', { body: { Files: requested } });
+  const uploads = (r.Uploads ?? []) as Array<{ objectKey: string; uploadUrl: string; fileName: string; fileType: string }>;
+  await Promise.all(uploads.map((u, i) => putSupportFile(u.uploadUrl, files[i], u.fileType)));
+  return uploads.map((u) => ({ objectKey: u.objectKey, fileName: u.fileName, fileType: u.fileType }));
+}
+
+export async function createSupportTicket(
+  _session: Session,
+  payload: {
+    ClientRequestId?: string;
+    ParentTicketUID?: number;
+    ModuleKey: string;
+    Category: SupportTicketCategory;
+    Priority: SupportTicketPriority;
+    Subject: string;
+    Description: string;
+    DiagnosticsJson?: string;
+  },
+  files?: LocalUploadFile[],
+) {
+  const Attachments = await uploadSupportFiles(files);
+  return request('api/support/create', { body: { Source: 'Mobile', ...payload, Attachments } });
+}
+
+export async function replySupportTicket(
+  _session: Session,
+  ticketUID: number,
+  message: string,
+  files?: LocalUploadFile[],
+) {
+  const Attachments = await uploadSupportFiles(files);
+  return request('api/support/reply', { body: { TicketUID: ticketUID, Message: message, Attachments } });
+}
+
+export async function updateSupportTicketStatus(
+  _session: Session,
+  ticketUID: number,
+  status: SupportTicketStatus,
+) {
+  return request('api/support/updateStatus', { body: { TicketUID: ticketUID, Status: status } });
+}
+
+export async function rateSupportTicket(
+  _session: Session,
+  ticketUID: number,
+  rating: number,
+  comment?: string,
+) {
+  return request('api/support/rate', { body: { TicketUID: ticketUID, Rating: rating, ...(comment ? { Comment: comment } : {}) } });
 }

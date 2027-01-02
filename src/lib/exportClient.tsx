@@ -18,6 +18,7 @@ import { font, lux, luxShadow } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { API_BASE_URL } from '@/lib/config';
 import { useBottomSheetMotion } from '@/lib/ModuleUI';
+import { sheetCurve } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { AnimatedView, Ionicons, Pressable, SafeAreaView, View } from '@/lib/ThemeUI';
 
@@ -103,7 +104,7 @@ async function saveFileToDevice({
           : localPath;
         await BlobUtil.android.addCompleteDownload({
           title: fileName,
-          description: 'Downloaded from R2K ERP',
+          description: 'Downloaded from R2K One',
           mime,
           path: publicPath,
           notification: true,
@@ -268,6 +269,94 @@ export async function exportAndSaveFile({
   if (ct.includes('application/json')) {
     const json = await res.json();
     if (json.Error) throw new Error(json.Message || 'Export failed.');
+    if (typeof json.HtmlData === 'string' && json.HtmlData.trim()) {
+      const pdfName = `${fileBaseName}.pdf`;
+      if (Platform.OS === 'web') {
+        await Print.printAsync({ html: json.HtmlData });
+        return { saved: true, fileName: pdfName };
+      }
+      const printed = await Print.printToFileAsync({ html: json.HtmlData });
+      const base64Pdf = await FileSystem.readAsStringAsync(printed.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      return saveFileToDevice({ fileName: pdfName, mime: 'application/pdf', data: base64Pdf, encoding: 'base64' });
+    }
+    throw new Error('Server returned an unexpected export response.');
+  }
+
+  const arrayBuffer = await res.arrayBuffer();
+  const base64 = bufferToBase64(arrayBuffer);
+  return saveFileToDevice({ fileName, mime: meta.mime, data: base64, encoding: 'base64' });
+}
+
+/* Unified CI3 list export (`POST api/exports/exportData`): supports documents 101–113, 201–204, Activity Log 700. */
+export async function exportListData({
+  moduleUID,
+  type,
+  fileBaseName,
+  orgId,
+  userId,
+  branchId,
+  filter,
+}: {
+  moduleUID: number;
+  type: ExportFormat;
+  fileBaseName: string;
+  orgId: number;
+  userId: number;
+  branchId: number;
+  filter?: Record<string, unknown>;
+}): Promise<{ saved: boolean; fileName: string; cancelled?: boolean }> {
+  const meta = FORMAT_META[type];
+  const url = API_BASE_URL.replace(/\/+$/, '') + '/api/exports/exportData';
+  const token = getAccessToken();
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-R2K-Client': 'app',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify({
+      orgId,
+      userId,
+      branchId,
+      moduleUID,
+      format: type.toLowerCase(),
+      Filter: filter ?? {},
+    }),
+  });
+
+  if (!res.ok) {
+    let msg = `Export failed (${res.status})`;
+    try {
+      const json = await res.json();
+      msg = json.Message || json.message || msg;
+    } catch { /* non-JSON error */ }
+    throw new Error(msg);
+  }
+
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  const fallbackName = `${fileBaseName}.${meta.ext}`;
+  const fileName = fileNameFromHeader(res.headers.get('content-disposition'), fallbackName);
+
+  if (ct.includes('application/json')) {
+    const json = await res.json();
+    if (json.Error) throw new Error(json.Message || 'Export failed.');
+    const html = json.HtmlData || json.Html;
+    if (typeof html === 'string' && html.trim()) {
+      const pdfName = `${fileBaseName}.pdf`;
+      if (Platform.OS === 'web') {
+        await Print.printAsync({ html });
+        return { saved: true, fileName: pdfName };
+      }
+      const printed = await Print.printToFileAsync({ html });
+      const base64Pdf = await FileSystem.readAsStringAsync(printed.uri, {
+        encoding: FileSystem.EncodingType.Base64,
+      });
+      return saveFileToDevice({ fileName: pdfName, mime: 'application/pdf', data: base64Pdf, encoding: 'base64' });
+    }
     throw new Error('Server returned an unexpected export response.');
   }
 
@@ -336,7 +425,7 @@ export function DocPrintPdfSheet({
         </Animated.View>
 
         <AnimatedView style={[st.sheet, sheetStyle]}>
-          <View style={st.headBand} collapsable={false} {...panHandlers}>
+          <View style={[st.headBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
             <View style={st.handle} />
             <View style={st.headRow}>
               <View style={st.headIcon}>
@@ -431,7 +520,7 @@ export function ExportSheet({
         </Animated.View>
 
         <AnimatedView style={[st.sheet, sheetStyle]}>
-          <View style={st.headBand} collapsable={false} {...panHandlers}>
+          <View style={[st.headBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
             <View style={st.handle} />
             <View style={st.headRow}>
               <View style={st.headIcon}>

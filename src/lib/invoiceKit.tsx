@@ -14,7 +14,9 @@ import {
 import { app, font } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { fmtDate } from '@/lib/datePresets';
+import { FOOT, sheetCurve } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
+import { useKeyboardHeight } from '@/lib/useKeyboardHeight';
 import { Ionicons, Pressable, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
 /* ── Mockup palette (extends the app tokens with the deep amber used in mockups) ── */
@@ -315,12 +317,15 @@ export function Sheet({ visible, title, subtitle, onClose, children, footer }: {
   footer?: React.ReactNode;
 }) {
   const { height } = useWindowDimensions();
+  const keyboard = useKeyboardHeight();
+  /* With the keyboard up, use what is left above it (less room for the status bar) */
+  const maxHeight = keyboard ? height - keyboard - 40 : height * 0.86;
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose} statusBarTranslucent>
-      <View style={sh.root}>
+      <View style={[sh.root, { paddingBottom: keyboard }]}>
         <Pressable style={sh.backdrop} onPress={onClose} accessibilityLabel="Close sheet" />
-        <View style={[sh.sheet, { maxHeight: height * 0.86 }]}>
-          <View style={sh.headBand}>
+        <View style={[sh.sheet, { maxHeight }]}>
+          <View style={[sh.headBand, sheetCurve.head]}>
             <View style={sh.handle} />
             <View style={sh.head}>
               <View style={{ flex: 1, minWidth: 0 }}>
@@ -333,7 +338,7 @@ export function Sheet({ visible, title, subtitle, onClose, children, footer }: {
             </View>
           </View>
           <View style={sh.body}>{children}</View>
-          {footer ? <View style={sh.footBand}>{footer}</View> : null}
+          {footer ? <View style={[sh.footBand, sheetCurve.foot]}>{footer}</View> : null}
         </View>
       </View>
     </Modal>
@@ -907,6 +912,8 @@ const sh = StyleSheet.create({
     justifyContent: 'center',
   },
   body: {
+    /* Gives up height first, so the header and footer stay visible */
+    flexShrink: 1,
     backgroundColor: '#FAF9F6',
     paddingHorizontal: 16,
     paddingTop: 14,
@@ -916,9 +923,7 @@ const sh = StyleSheet.create({
     backgroundColor: '#EEF4F0',
     borderTopWidth: 1,
     borderTopColor: '#D7E3DB',
-    paddingHorizontal: 16,
-    paddingTop: 12,
-    paddingBottom: 20,
+    paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom,
   },
 });
 

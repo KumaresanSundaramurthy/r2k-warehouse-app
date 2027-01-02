@@ -17,6 +17,9 @@ import {
 import { FormField, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import { ModuleHeader, statusPillTone } from '@/lib/ModuleUI';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { BankPicker } from '@/lib/InvoiceExtras';
+import { FOOT, sheetCurve } from '@/lib/sheetCurve';
+import { isPdfUrl, usePdfViewer } from '@/lib/PdfViewerModal';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { MOD_UID, useModuleAccess } from '@/lib/useModuleAccess';
@@ -55,6 +58,7 @@ export default function InvoiceDetailScreen() {
   const transUID = Number(uid);
   const { session } = useAuth();
   const toast = useToast();
+  const pdfViewer = usePdfViewer();
   const access = useModuleAccess(session, MOD_UID.Invoices);
   const canEdit = access.canAction('edit');
   const canDelete = access.canAction('delete');
@@ -73,6 +77,7 @@ export default function InvoiceDetailScreen() {
   const [payOpen, setPayOpen] = useState(false);
   const [payAmt, setPayAmt] = useState('');
   const [payTypeUID, setPayTypeUID] = useState(0);
+  const [payBankUID, setPayBankUID] = useState(0);
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [paySaving, setPaySaving] = useState(false);
@@ -138,6 +143,7 @@ export default function InvoiceDetailScreen() {
   const dueDate = inv.ValidityDate ? fmtInvoiceDate(inv.ValidityDate) : '—';
   const partyName = String(inv.PartyName ?? inv.CustomerName ?? '').trim() || 'Customer';
   const partyMobile = String(inv.MobileNumber ?? inv.PartyMobile ?? '').trim();
+  const partyEmail = String(inv.EmailAddress ?? inv.PartyEmail ?? '').trim();
   const partyGstin = String(inv.GSTIN ?? inv.PartyGSTIN ?? '').trim();
   const addrStr = data?.CustAddr ? addressLine(data.CustAddr) : String(inv.PartyArea ?? '').trim();
   const reference = String(inv.Reference ?? '').trim();
@@ -182,17 +188,43 @@ export default function InvoiceDetailScreen() {
     Linking.openURL(`https://wa.me/${waPhone}?text=${msg}`).catch(() => {});
   };
 
+  const openEmail = () => {
+    if (!partyEmail) return;
+    const subject = encodeURIComponent(`Invoice ${invNum}`);
+    const body = encodeURIComponent(
+      `Hi ${partyName},\n\nSharing details for invoice ${invNum} of ${inr2(netAmt)}.${balAmt > 0 ? ` Pending balance: ${inr2(balAmt)}.` : ''}`,
+    );
+    Linking.openURL(`mailto:${partyEmail}?subject=${subject}&body=${body}`).catch(() => {});
+  };
+
   const paymentTypes = useMemo(() => {
     const raw = (data as any)?.PaymentTypes;
     return Array.isArray(raw) && raw.length > 0
-      ? (raw as Array<{ PaymentTypeUID: number; Name: string }>)
+      ? (raw as Array<{ PaymentTypeUID: number; Name: string; IsCash?: number | string }>)
       : [
-          { PaymentTypeUID: 1, Name: 'Cash' },
-          { PaymentTypeUID: 4, Name: 'UPI' },
-          { PaymentTypeUID: 3, Name: 'Bank Transfer' },
-          { PaymentTypeUID: 2, Name: 'Cheque' },
+          { PaymentTypeUID: 1, Name: 'Cash', IsCash: 1 },
+          { PaymentTypeUID: 4, Name: 'UPI', IsCash: 0 },
+          { PaymentTypeUID: 3, Name: 'Bank Transfer', IsCash: 0 },
+          { PaymentTypeUID: 2, Name: 'Cheque', IsCash: 0 },
         ];
   }, [data]);
+
+  /* Any non-cash mode has to say which bank received the money */
+  const banks = (data?.BankAccounts ?? []).filter((b) => Number(b.IsCash) !== 1);
+  const selectedBankUID = payBankUID || Number((banks.find((b) => Number(b.IsDefault) === 1) ?? banks[0])?.BankAccountUID ?? 0);
+  const payMode = paymentTypes.find((p) => p.PaymentTypeUID === payTypeUID);
+  const needsBank = !!payMode && Number(payMode.IsCash) !== 1;
+
+  const maxPay = Math.round(balAmt * 1000) / 1000;
+
+  /** Digits and one decimal point only, never above the pending balance. */
+  const changePayAmt = (text: string) => {
+    const [whole, ...rest] = text.replace(/[^\d.]/g, '').split('.');
+    const clean = rest.length ? `${whole}.${rest.join('')}` : whole;
+    const over = Number(clean) > maxPay;
+    setPayAmt(over ? String(maxPay) : clean);
+    setPayErr(over ? `Amount cannot exceed the pending balance of ${inr2(balAmt)}.` : '');
+  };
 
   const handlePrintPdf = async (mode: 'print' | 'pdf') => {
     if (!session || docBusy || !transUID) return;
@@ -219,7 +251,8 @@ export default function InvoiceDetailScreen() {
 
   const openRecordPayment = () => {
     setPayErr('');
-    setPayAmt(balAmt > 0 ? String(Number(balAmt.toFixed(2))) : '');
+    setPayAmt(maxPay > 0 ? String(maxPay) : '');
+    setPayBankUID(0);
     setPayTypeUID(paymentTypes[0]?.PaymentTypeUID ?? 1);
     setPayRef('');
     setPayNotes('');
@@ -231,6 +264,8 @@ export default function InvoiceDetailScreen() {
     const amt = Number(payAmt);
     setPayErr('');
     if (!Number.isFinite(amt) || amt <= 0) { setPayErr('Enter a payment amount greater than zero.'); return; }
+    if (amt > maxPay) { setPayErr(`Amount cannot exceed the pending balance of ${inr2(balAmt)}.`); return; }
+    if (needsBank && !selectedBankUID) { setPayErr('Select the bank account that received this payment.'); return; }
     setPaySaving(true);
     try {
       await recordInvoicePayment(session, {
@@ -238,6 +273,7 @@ export default function InvoiceDetailScreen() {
         PaymentTypeUID: payTypeUID || 1,
         Amount: amt,
         PaymentDate: todayYmd(),
+        BankAccountUID: needsBank ? selectedBankUID : null,
         ReferenceNo: payRef.trim() || undefined,
         Notes: payNotes.trim() || undefined,
       });
@@ -426,16 +462,26 @@ export default function InvoiceDetailScreen() {
               <View style={st.partyMid}>
                 <T style={st.partyName} numberOfLines={1}>{partyName}</T>
                 {!!partyMobile && <T style={st.partySub}>{partyMobile}</T>}
+                {!!partyEmail && <T style={st.partySub} numberOfLines={1}>{partyEmail}</T>}
                 {!!addrStr && <T style={st.partySub} numberOfLines={2}>{addrStr}</T>}
               </View>
-              {!!partyMobile && (
+              {!!(partyMobile || partyEmail) && (
                 <View style={st.contactActions}>
-                  <Pressable onPress={openCall} style={st.iconAction} accessibilityLabel="Call customer">
-                    <Ionicons name="call-outline" size={16} color={lux.emerald} />
-                  </Pressable>
-                  <Pressable onPress={openWhatsApp} style={[st.iconAction, st.waAction]} accessibilityLabel="WhatsApp customer">
-                    <Ionicons name="logo-whatsapp" size={16} color="#15803D" />
-                  </Pressable>
+                  {!!partyMobile && (
+                    <Pressable onPress={openCall} style={st.iconAction} accessibilityLabel="Call customer">
+                      <Ionicons name="call-outline" size={16} color={lux.emerald} />
+                    </Pressable>
+                  )}
+                  {!!partyMobile && (
+                    <Pressable onPress={openWhatsApp} style={[st.iconAction, st.waAction]} accessibilityLabel="WhatsApp customer">
+                      <Ionicons name="logo-whatsapp" size={16} color="#15803D" />
+                    </Pressable>
+                  )}
+                  {!!partyEmail && (
+                    <Pressable onPress={openEmail} style={[st.iconAction, st.mailAction]} accessibilityLabel="Email customer">
+                      <Ionicons name="mail-outline" size={16} color={lux.teal} />
+                    </Pressable>
+                  )}
                 </View>
               )}
             </View>
@@ -554,7 +600,10 @@ export default function InvoiceDetailScreen() {
                   {docs.map((doc) => (
                     <Pressable
                       key={doc.key}
-                      onPress={() => Linking.openURL(doc.url).catch(() => {})}
+                      onPress={() => {
+                        if (isPdfUrl(doc.url, null, doc.name)) pdfViewer.open({ url: doc.url, title: doc.name });
+                        else Linking.openURL(doc.url).catch(() => {});
+                      }}
                       style={st.docChip}
                     >
                       <Ionicons name="document-text-outline" size={16} color={lux.emerald} />
@@ -580,7 +629,12 @@ export default function InvoiceDetailScreen() {
                   return (
                     <Pressable
                       key={String(pa.AttachUID ?? i)}
-                      onPress={() => { if (u) Linking.openURL(u).catch(() => {}); }}
+                      onPress={() => {
+                        if (!u) return;
+                        const name = String(pa.FileName ?? 'Receipt');
+                        if (isPdfUrl(u, null, name)) pdfViewer.open({ url: u, title: name });
+                        else Linking.openURL(u).catch(() => {});
+                      }}
                       style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 6 }}
                     >
                       <Ionicons name="receipt-outline" size={18} color={lux.emerald} />
@@ -620,7 +674,7 @@ export default function InvoiceDetailScreen() {
 
       {/* Floating Bottom Action Bar */}
       {!loading && !error && transUID > 0 && (canDelete || (canEdit && displayStatus !== 'Cancelled') || canRecordPay) && (
-        <SafeAreaView edges={['bottom']} style={st.actionBarWrap}>
+        <SafeAreaView edges={['bottom']} style={[st.actionBarWrap, sheetCurve.foot]}>
           <View style={st.actionBar}>
             {canDelete && (
               <Pressable onPress={handleDeleteInvoice} disabled={statusBusy} style={st.actIconDanger} accessibilityLabel="Delete invoice">
@@ -666,7 +720,7 @@ export default function InvoiceDetailScreen() {
         onSave={handleSavePayment}
       >
         <FormSectionCard title="Payment Details" subtitle="Amount, mode & reference" icon="wallet-outline" iconBg={lux.sageTint} iconColor={lux.emerald}>
-          <FormField label="AMOUNT RECEIVED" value={payAmt} onChangeText={setPayAmt} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" required />
+          <FormField label="AMOUNT RECEIVED" value={payAmt} onChangeText={changePayAmt} placeholder="0.00" keyboardType="decimal-pad" prefix="₹" hint={`Pending balance ${inr2(balAmt)}`} required />
           <View style={{ gap: 6 }}>
             <T style={st.payModeLbl}>PAYMENT MODE</T>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 7 }}>
@@ -680,6 +734,7 @@ export default function InvoiceDetailScreen() {
               })}
             </ScrollView>
           </View>
+          {needsBank && <BankPicker banks={banks} selected={selectedBankUID} onSelect={setPayBankUID} style={{ marginTop: 0 }} />}
           <FormField label="REFERENCE NO." value={payRef} onChangeText={setPayRef} placeholder="UTR / Cheque / Transaction ID" />
           <FormField label="NOTES" value={payNotes} onChangeText={setPayNotes} placeholder="Optional payment remarks…" multiline />
         </FormSectionCard>
@@ -856,6 +911,7 @@ const st = StyleSheet.create({
     justifyContent: 'center',
   },
   waAction: { backgroundColor: '#DCFCE7', borderColor: '#BBF7D0' },
+  mailAction: { backgroundColor: lux.tealTint, borderColor: lux.tealTint },
 
   itemRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 },
   rowDivided: { borderTopWidth: 1, borderTopColor: '#F0F3F0' },
@@ -903,15 +959,15 @@ const st = StyleSheet.create({
   },
   actionBar: {
     flexDirection: 'row', alignItems: 'center', gap: 9,
-    paddingHorizontal: 16, paddingTop: 10, paddingBottom: 10,
+    paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom,
   },
   actIcon: {
-    width: 44, height: 46, borderRadius: 13,
+    width: 44, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.amberTint, borderWidth: 1, borderColor: '#F2DDA8',
     alignItems: 'center', justifyContent: 'center',
   },
   actIconDanger: {
-    width: 44, height: 46, borderRadius: 13,
+    width: 44, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5',
     alignItems: 'center', justifyContent: 'center',
   },
@@ -922,7 +978,7 @@ const st = StyleSheet.create({
   },
   actPdfTxt: { fontFamily: font.bold, fontSize: 13.5, color: lux.emeraldDeep },
   actPayBtn: {
-    flex: 1, height: 46, borderRadius: 13,
+    flex: 1, height: FOOT.btn, borderRadius: FOOT.radius,
     backgroundColor: lux.emerald,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6,
   },

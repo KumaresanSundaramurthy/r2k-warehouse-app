@@ -8,6 +8,7 @@ import { getProfileDetails } from '@/lib/api';
 import { font, lux, luxShadow } from '@/lib/appTheme';
 import { useAuth } from '@/lib/auth';
 import { type AppPalette, TEXT_SCALE_LEVELS, usePreferences } from '@/lib/preferences';
+import { ScreenStatusBar } from '@/lib/ScreenStatusBar';
 import { T } from '@/lib/T';
 import { Ionicons, Pressable, SafeAreaView, ScrollView, View } from '@/lib/ThemeUI';
 
@@ -24,7 +25,8 @@ type MenuItem = {
 const ORG_ITEMS: MenuItem[] = [
   { key: 'org-profile', label: 'Organisation Profile', sub: 'Business name, GSTIN, address', icon: 'business-outline', route: '/modules/settings/organisation' },
   { key: 'branches', label: 'Branches', sub: 'Manage shop locations', icon: 'git-branch-outline', route: '/modules/settings/branches' },
-  { key: 'users-roles', label: 'Users & Roles', sub: 'Staff accounts & permissions', icon: 'people-outline', route: '/modules/settings/users' },
+  { key: 'users', label: 'Users & Staff', sub: 'Staff records, logins & branch access', icon: 'people-outline', route: '/modules/settings/users' },
+  { key: 'roles', label: 'Roles & Permissions', sub: 'Menus, actions & tab visibility', icon: 'shield-checkmark-outline', route: '/modules/settings/roles' },
   { key: 'banks', label: 'Bank & Cash Accounts', sub: 'UPI, bank details & balances', icon: 'card-outline', route: '/modules/settings/banks' },
 ];
 
@@ -116,6 +118,7 @@ export default function Me() {
 
   return (
     <View style={[st.root, { backgroundColor: prefColors.canvas }]}>
+      <ScreenStatusBar style="light" />
       {/* Deep Forest-Emerald Organisation Banner */}
       <LinearGradient
         colors={[lux.heroTop, lux.heroMid, lux.heroBot]}
@@ -128,7 +131,7 @@ export default function Me() {
         <SafeAreaView edges={['top']}>
           <View style={st.heroRow}>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <T style={st.orgName} numberOfLines={1}>{Org.OrgName || 'R2K ERP'}</T>
+              <T style={st.orgName} numberOfLines={1}>{Org.OrgName || 'R2K One'}</T>
               <View style={st.userMetaRow}>
                 <View style={st.onlineDot} />
                 <T style={st.userMeta} numberOfLines={1}>
@@ -178,7 +181,7 @@ export default function Me() {
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <T style={[st.planTitle, isDark && { color: lux.gold }]} numberOfLines={1}>
-              {Subscription?.PlanName || 'R2K ERP Plan'}
+              {Subscription?.PlanName || 'R2K One Plan'}
             </T>
             <T style={[st.planSub, { color: planActive ? (isDark ? '#6EE7B7' : lux.emerald) : (isDark ? '#FDA4AF' : lux.red) }]} numberOfLines={1}>
               {Subscription
@@ -227,7 +230,7 @@ export default function Me() {
           )}
         </Pressable>
 
-        <T style={[st.copy, { color: prefColors.inkMuted }]}>R2K ERP · Rishika 2K Enterprises · v1.0.0</T>
+        <T style={[st.copy, { color: prefColors.inkMuted }]}>R2K One · Rishika 2K Enterprises · v1.0.0</T>
       </ScrollView>
     </View>
   );

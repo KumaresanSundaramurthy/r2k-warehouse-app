@@ -1,30 +1,29 @@
 /**
  * Products sub-tabs: Categories, Brands, and Sizes.
- * Reuses the app's single common `FilterSheet`, `DetailSheet`, `MasterFormSheet`,
- * `FormSectionCard`, `PartyAttachmentsSection`, `BrandLoader`, and `Toast`.
+ * Add and edit open on their own pages (`*FormScreen`).
  */
-import * as Haptics from 'expo-haptics';
+import { router, useFocusEffect } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator, Alert, Image, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
-  ApiError, LocalUploadFile, Session, deleteBrand, deleteCategory, deleteSize,
+  ApiError, Session, deleteBrand, deleteCategory, deleteSize,
   getBrandsPage, getCategoriesPage, getProductEntityAttachments, getProductsByCategory,
-  getSizesPage, saveBrand, saveCategory, saveSize,
+  getSizesPage,
 } from '@/lib/api';
-import { font, lux, luxShadow } from '@/lib/appTheme';
+import { font, lux, luxShadow, toDecimalText } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { holdEditRow } from '@/lib/editRowStore';
 import {
   DetailGallery, DetailInfoRow, DetailSection, DetailSheet, detailFooterStyles as df,
 } from '@/lib/DetailSheet';
-import { FormField, FormRow, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import {
   FilterPill, FilterSectionLabel, FilterSheet, ModuleEmptyState, SearchFilterRow,
   moduleStyles as ms,
 } from '@/lib/ModuleUI';
-import { ExistingAttachment, PartyAttachmentsSection } from '@/lib/PartyBankAndAttach';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { FlatList, Ionicons, Pressable, View } from '@/lib/ThemeUI';
@@ -62,23 +61,17 @@ export function ProductCategoriesTab({ session, createTick, canEdit, canDelete, 
   const [selProducts, setSelProducts] = useState<Array<Record<string, any>>>([]);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editRow, setEditRow] = useState<Record<string, any> | null>(null);
-  const [name, setName] = useState('');
-  const [desc, setDesc] = useState('');
-  const [existingAttach, setExistingAttach] = useState<ExistingAttachment[]>([]);
-  const [delAttachUIDs, setDelAttachUIDs] = useState<number[]>([]);
-  const [pendingAttach, setPendingAttach] = useState<LocalUploadFile[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [formErr, setFormErr] = useState('');
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
     return () => clearTimeout(t);
   }, [search]);
 
+  const seenTick = useRef(createTick);
   useEffect(() => {
-    if (createTick > 0) openForm(null);
+    if (createTick === seenTick.current) return;
+    seenTick.current = createTick;
+    router.push('/modules/products/categories/new' as any);
   }, [createTick]);
 
   const fetchPage = useCallback(async (pg: number, replace: boolean) => {
@@ -99,7 +92,8 @@ export function ProductCategoriesTab({ session, createTick, canEdit, canDelete, 
     }
   }, [session, debounced, sortDir, onTotalChange]);
 
-  useEffect(() => { fetchPage(1, true); }, [fetchPage]);
+  /* Reloads on first show and on returning from the form page */
+  useFocusEffect(useCallback(() => { fetchPage(1, true); }, [fetchPage]));
 
   const openDetail = async (row: Record<string, any>) => {
     setSelected(row);
@@ -116,49 +110,6 @@ export function ProductCategoriesTab({ session, createTick, canEdit, canDelete, 
       setSelProducts(prods);
     } finally {
       setDetailLoading(false);
-    }
-  };
-
-  const openForm = (row: Record<string, any> | null, atts: Array<Record<string, any>> = []) => {
-    setEditRow(row);
-    setFormErr('');
-    setName(row ? String(row.Name ?? '') : '');
-    setDesc(row ? String(row.Description ?? '') : '');
-    setExistingAttach(
-      atts
-        .map((a) => ({ uid: Number(a.AttachUID ?? 0), url: String(a.Url ?? a.FilePath ?? '').trim(), name: String(a.FileName ?? 'Image'), size: Number(a.FileSize ?? 0) }))
-        .filter((a) => a.uid > 0 && /^https?:\/\//i.test(a.url)),
-    );
-    setDelAttachUIDs([]);
-    setPendingAttach([]);
-    setFormOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    setFormErr('');
-    if (!name.trim()) { setFormErr('Category name is required.'); return; }
-    setSaving(true);
-    try {
-      const uid = editRow ? Number(editRow.CategoryUID) : undefined;
-      await saveCategory(
-        session,
-        {
-          CategoryName: name.trim(),
-          CategoryDescription: desc.trim(),
-          ...(delAttachUIDs.length > 0 ? { CatgAttachDeleteUIDs: delAttachUIDs.join(',') } : {}),
-        },
-        uid,
-        pendingAttach,
-      );
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      toast.success(`Category "${name.trim()}" ${uid ? 'updated' : 'created'}.`);
-      setFormOpen(false);
-      fetchPage(1, true);
-    } catch (e: any) {
-      setFormErr(e instanceof ApiError ? e.message : 'Could not save category.');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -278,9 +229,9 @@ export function ProductCategoriesTab({ session, createTick, canEdit, canDelete, 
                 <Pressable
                   onPress={() => {
                     const r = selected;
-                    const atts = selAttachments;
                     setSelected(null);
-                    setTimeout(() => openForm(r, atts), 180);
+                    holdEditRow(r);
+                    setTimeout(() => router.push(`/modules/products/categories/edit/${r.CategoryUID}` as any), 180);
                   }}
                   style={df.btnPrimary}
                 >
@@ -305,33 +256,6 @@ export function ProductCategoriesTab({ session, createTick, canEdit, canDelete, 
           </DetailSection>
         )}
       </DetailSheet>
-
-      <MasterFormSheet
-        visible={formOpen}
-        title={editRow ? 'Edit Category' : 'New Category'}
-        subtitle="Organize your product catalog"
-        icon="layers-outline"
-        saving={saving}
-        saveLabel={editRow ? 'Update' : 'Save Category'}
-        error={formErr}
-        onClose={() => setFormOpen(false)}
-        onSave={handleSave}
-      >
-        <FormSectionCard title="Category Details" subtitle="Name & description" icon="layers-outline" iconBg={lux.sageTint} iconColor={lux.emerald}>
-          <FormField label="CATEGORY NAME" value={name} onChangeText={setName} placeholder="e.g. Spare Parts" required />
-          <FormField label="DESCRIPTION" value={desc} onChangeText={setDesc} placeholder="Optional notes…" multiline />
-        </FormSectionCard>
-        <PartyAttachmentsSection
-          existing={existingAttach}
-          pending={pendingAttach}
-          onRemoveExisting={(uid) => {
-            setExistingAttach((p) => p.filter((x) => x.uid !== uid));
-            setDelAttachUIDs((p) => (p.includes(uid) ? p : [...p, uid]));
-          }}
-          onAddPending={(f) => setPendingAttach((p) => [...p, ...f])}
-          onRemovePending={(idx) => setPendingAttach((p) => p.filter((_, i) => i !== idx))}
-        />
-      </MasterFormSheet>
     </View>
   );
 }
@@ -358,24 +282,17 @@ export function ProductBrandsTab({ session, createTick, canEdit, canDelete, onTo
   const [selAttachments, setSelAttachments] = useState<Array<Record<string, any>>>([]);
   const [detailLoading, setDetailLoading] = useState(false);
 
-  const [formOpen, setFormOpen] = useState(false);
-  const [editRow, setEditRow] = useState<Record<string, any> | null>(null);
-  const [brandName, setBrandName] = useState('');
-  const [brandCode, setBrandCode] = useState('');
-  const [desc, setDesc] = useState('');
-  const [existingAttach, setExistingAttach] = useState<ExistingAttachment[]>([]);
-  const [delAttachUIDs, setDelAttachUIDs] = useState<number[]>([]);
-  const [pendingAttach, setPendingAttach] = useState<LocalUploadFile[]>([]);
-  const [saving, setSaving] = useState(false);
-  const [formErr, setFormErr] = useState('');
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
     return () => clearTimeout(t);
   }, [search]);
 
+  const seenTick = useRef(createTick);
   useEffect(() => {
-    if (createTick > 0) openForm(null);
+    if (createTick === seenTick.current) return;
+    seenTick.current = createTick;
+    router.push('/modules/products/brands/new' as any);
   }, [createTick]);
 
   const fetchPage = useCallback(async (pg: number, replace: boolean) => {
@@ -396,7 +313,8 @@ export function ProductBrandsTab({ session, createTick, canEdit, canDelete, onTo
     }
   }, [session, debounced, sortDir, onTotalChange]);
 
-  useEffect(() => { fetchPage(1, true); }, [fetchPage]);
+  /* Reloads on first show and on returning from the form page */
+  useFocusEffect(useCallback(() => { fetchPage(1, true); }, [fetchPage]));
 
   const openDetail = async (row: Record<string, any>) => {
     setSelected(row);
@@ -407,51 +325,6 @@ export function ProductBrandsTab({ session, createTick, canEdit, canDelete, onTo
       setSelAttachments(atts);
     } finally {
       setDetailLoading(false);
-    }
-  };
-
-  const openForm = (row: Record<string, any> | null, atts: Array<Record<string, any>> = []) => {
-    setEditRow(row);
-    setFormErr('');
-    setBrandName(row ? String(row.BrandName ?? '') : '');
-    setBrandCode(row ? String(row.BrandCode ?? '') : '');
-    setDesc(row ? String(row.Description ?? '') : '');
-    setExistingAttach(
-      atts
-        .map((a) => ({ uid: Number(a.AttachUID ?? 0), url: String(a.Url ?? a.FilePath ?? '').trim(), name: String(a.FileName ?? 'Image'), size: Number(a.FileSize ?? 0) }))
-        .filter((a) => a.uid > 0 && /^https?:\/\//i.test(a.url)),
-    );
-    setDelAttachUIDs([]);
-    setPendingAttach([]);
-    setFormOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    setFormErr('');
-    if (brandName.trim().length < 2) { setFormErr('Brand name must be at least 2 characters.'); return; }
-    setSaving(true);
-    try {
-      const uid = editRow ? Number(editRow.BrandUID) : undefined;
-      await saveBrand(
-        session,
-        {
-          BrandName: brandName.trim(),
-          BrandCode: brandCode.trim(),
-          Description: desc.trim(),
-          ...(delAttachUIDs.length > 0 ? { BrandAttachDeleteUIDs: delAttachUIDs.join(',') } : {}),
-        },
-        uid,
-        pendingAttach,
-      );
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      toast.success(`Brand "${brandName.trim()}" ${uid ? 'updated' : 'created'}.`);
-      setFormOpen(false);
-      fetchPage(1, true);
-    } catch (e: any) {
-      setFormErr(e instanceof ApiError ? e.message : 'Could not save brand.');
-    } finally {
-      setSaving(false);
     }
   };
 
@@ -566,9 +439,9 @@ export function ProductBrandsTab({ session, createTick, canEdit, canDelete, onTo
                 <Pressable
                   onPress={() => {
                     const r = selected;
-                    const atts = selAttachments;
                     setSelected(null);
-                    setTimeout(() => openForm(r, atts), 180);
+                    holdEditRow(r);
+                    setTimeout(() => router.push(`/modules/products/brands/edit/${r.BrandUID}` as any), 180);
                   }}
                   style={df.btnPrimary}
                 >
@@ -587,34 +460,6 @@ export function ProductBrandsTab({ session, createTick, canEdit, canDelete, onTo
         </DetailSection>
         {selAttachments.length > 0 && <DetailGallery attachments={selAttachments} />}
       </DetailSheet>
-
-      <MasterFormSheet
-        visible={formOpen}
-        title={editRow ? 'Edit Brand' : 'New Brand'}
-        subtitle="Manage manufacturers & labels"
-        icon="ribbon-outline"
-        saving={saving}
-        saveLabel={editRow ? 'Update' : 'Save Brand'}
-        error={formErr}
-        onClose={() => setFormOpen(false)}
-        onSave={handleSave}
-      >
-        <FormSectionCard title="Brand Details" subtitle="Identity & logo" icon="ribbon-outline" iconBg={lux.amberTint} iconColor={lux.amber}>
-          <FormField label="BRAND NAME" value={brandName} onChangeText={setBrandName} placeholder="e.g. Bosch" required />
-          <FormField label="BRAND CODE" value={brandCode} onChangeText={setBrandCode} placeholder="Optional short code" />
-          <FormField label="DESCRIPTION" value={desc} onChangeText={setDesc} placeholder="Optional notes…" multiline />
-        </FormSectionCard>
-        <PartyAttachmentsSection
-          existing={existingAttach}
-          pending={pendingAttach}
-          onRemoveExisting={(uid) => {
-            setExistingAttach((p) => p.filter((x) => x.uid !== uid));
-            setDelAttachUIDs((p) => (p.includes(uid) ? p : [...p, uid]));
-          }}
-          onAddPending={(f) => setPendingAttach((p) => [...p, ...f])}
-          onRemovePending={(idx) => setPendingAttach((p) => p.filter((_, i) => i !== idx))}
-        />
-      </MasterFormSheet>
     </View>
   );
 }
@@ -638,27 +483,17 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
   const reqId = useRef(0);
 
   const [selected, setSelected] = useState<Record<string, any> | null>(null);
-  const [formOpen, setFormOpen] = useState(false);
-  const [editRow, setEditRow] = useState<Record<string, any> | null>(null);
-  const [sizeName, setSizeName] = useState('');
-  const [sizeCode, setSizeCode] = useState('');
-  const [length, setLength] = useState('');
-  const [width, setWidth] = useState('');
-  const [height, setHeight] = useState('');
-  const [weight, setWeight] = useState('');
-  const [dimUOM, setDimUOM] = useState('mm');
-  const [weightUOM, setWeightUOM] = useState('kg');
-  const [desc, setDesc] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [formErr, setFormErr] = useState('');
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search.trim()), 280);
     return () => clearTimeout(t);
   }, [search]);
 
+  const seenTick = useRef(createTick);
   useEffect(() => {
-    if (createTick > 0) openForm(null);
+    if (createTick === seenTick.current) return;
+    seenTick.current = createTick;
+    router.push('/modules/products/sizes/new' as any);
   }, [createTick]);
 
   const fetchPage = useCallback(async (pg: number, replace: boolean) => {
@@ -679,54 +514,11 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
     }
   }, [session, debounced, sortDir, onTotalChange]);
 
-  useEffect(() => { fetchPage(1, true); }, [fetchPage]);
-
-  const openForm = (row: Record<string, any> | null) => {
-    setEditRow(row);
-    setFormErr('');
-    setSizeName(row ? String(row.Name ?? '') : '');
-    setSizeCode(row ? String(row.SizeCode ?? '') : '');
-    setLength(row?.Length != null ? String(row.Length) : '');
-    setWidth(row?.Width != null ? String(row.Width) : '');
-    setHeight(row?.Height != null ? String(row.Height) : '');
-    setWeight(row?.Weight != null ? String(row.Weight) : '');
-    setDimUOM(row?.DimensionUOM ? String(row.DimensionUOM) : 'mm');
-    setWeightUOM(row?.WeightUOM ? String(row.WeightUOM) : 'kg');
-    setDesc(row ? String(row.Description ?? '') : '');
-    setFormOpen(true);
-  };
-
-  const handleSave = async () => {
-    if (saving) return;
-    setFormErr('');
-    if (!sizeName.trim()) { setFormErr('Size name is required.'); return; }
-    setSaving(true);
-    try {
-      const uid = editRow ? Number(editRow.SizeUID) : undefined;
-      await saveSize(session, {
-        SizeName: sizeName.trim(),
-        SizeCode: sizeCode.trim(),
-        Length: length.trim() || undefined,
-        Width: width.trim() || undefined,
-        Height: height.trim() || undefined,
-        Weight: weight.trim() || undefined,
-        DimensionUOM: dimUOM.trim() || undefined,
-        WeightUOM: weightUOM.trim() || undefined,
-        Description: desc.trim(),
-      }, uid);
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      toast.success(`Size "${sizeName.trim()}" ${uid ? 'updated' : 'created'}.`);
-      setFormOpen(false);
-      fetchPage(1, true);
-    } catch (e: any) {
-      setFormErr(e instanceof ApiError ? e.message : 'Could not save size.');
-    } finally {
-      setSaving(false);
-    }
-  };
+  /* Reloads on first show and on returning from the form page */
+  useFocusEffect(useCallback(() => { fetchPage(1, true); }, [fetchPage]));
 
   const dimsOf = (r: Record<string, any>) => {
-    const parts = [r.Length, r.Width, r.Height].filter((x) => x != null && x !== '').map(String);
+    const parts = [r.Length, r.Width, r.Height].filter((x) => x != null && x !== '').map((x) => toDecimalText(x, 0));
     if (!parts.length) return '';
     return `${parts.join(' × ')} ${r.DimensionUOM ?? ''}`.trim();
   };
@@ -768,8 +560,8 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
                     <Ionicons name="resize-outline" size={18} color={lux.slate} />
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <T style={st.name} numberOfLines={1}>{String(item.Name ?? '')}</T>
-                    <T style={st.meta} numberOfLines={1}>{[item.SizeCode, dims, item.Weight ? `${item.Weight} ${item.WeightUOM ?? ''}`.trim() : ''].filter(Boolean).join(' · ') || 'No dimensions'}</T>
+                    <T style={st.name} numberOfLines={1}>{String(item.SizeName ?? '')}</T>
+                    <T style={st.meta} numberOfLines={1}>{[item.SizeCode, dims, item.Weight ? `${toDecimalText(item.Weight, 0)} ${item.WeightUOM ?? ''}`.trim() : ''].filter(Boolean).join(' · ') || 'No dimensions'}</T>
                   </View>
                   <View style={st.countPill}><T style={st.countTxt}>{cnt} {cnt === 1 ? 'item' : 'items'}</T></View>
                 </Pressable>
@@ -806,7 +598,7 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
 
       <DetailSheet
         visible={!!selected}
-        title={String(selected?.Name ?? 'Size')}
+        title={String(selected?.SizeName ?? 'Size')}
         subtitle={String(selected?.SizeCode ?? '') || 'Size specifications'}
         icon="resize-outline"
         onClose={() => setSelected(null)}
@@ -817,7 +609,7 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
                 <Pressable
                   onPress={() => {
                     const uid = Number(selected.SizeUID);
-                    const nm = String(selected.Name ?? '');
+                    const nm = String(selected.SizeName ?? '');
                     Alert.alert('Delete Size', `Deactivate "${nm}"? Sizes used in variants cannot be deleted.`, [
                       { text: 'Cancel', style: 'cancel' },
                       {
@@ -840,7 +632,12 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
               )}
               {canEdit && (
                 <Pressable
-                  onPress={() => { const r = selected; setSelected(null); setTimeout(() => openForm(r), 180); }}
+                  onPress={() => {
+                    const r = selected;
+                    setSelected(null);
+                    holdEditRow(r);
+                    setTimeout(() => router.push(`/modules/products/sizes/edit/${r.SizeUID}` as any), 180);
+                  }}
                   style={df.btnPrimary}
                 >
                   <Ionicons name="create-outline" size={15} color="#FFFFFF" />
@@ -853,40 +650,10 @@ export function ProductSizesTab({ session, createTick, canEdit, canDelete, onTot
       >
         <DetailSection title="MEASUREMENTS">
           <DetailInfoRow icon="resize-outline" label="Dimensions" value={selected ? dimsOf(selected) : ''} />
-          <DetailInfoRow icon="barbell-outline" label="Weight" value={selected?.Weight ? `${selected.Weight} ${selected.WeightUOM ?? ''}`.trim() : ''} divided />
+          <DetailInfoRow icon="barbell-outline" label="Weight" value={selected?.Weight ? `${toDecimalText(selected.Weight, 0)} ${selected.WeightUOM ?? ''}`.trim() : ''} divided />
           <DetailInfoRow icon="document-text-outline" label="Description" value={selected?.Description} divided />
         </DetailSection>
       </DetailSheet>
-
-      <MasterFormSheet
-        visible={formOpen}
-        title={editRow ? 'Edit Size' : 'New Size'}
-        subtitle="Dimensions & weight presets"
-        icon="resize-outline"
-        saving={saving}
-        saveLabel={editRow ? 'Update' : 'Save Size'}
-        error={formErr}
-        onClose={() => setFormOpen(false)}
-        onSave={handleSave}
-      >
-        <FormSectionCard title="Size Details" subtitle="Name & code" icon="resize-outline" iconBg={lux.slateTint} iconColor={lux.slate}>
-          <FormRow>
-            <FormField label="SIZE NAME" value={sizeName} onChangeText={setSizeName} placeholder="e.g. Large / 12mm" required flex={1.3} />
-            <FormField label="CODE" value={sizeCode} onChangeText={setSizeCode} placeholder="L" flex={0.7} />
-          </FormRow>
-          <FormRow>
-            <FormField label="LENGTH" value={length} onChangeText={setLength} placeholder="0" keyboardType="decimal-pad" flex={1} />
-            <FormField label="WIDTH" value={width} onChangeText={setWidth} placeholder="0" keyboardType="decimal-pad" flex={1} />
-            <FormField label="HEIGHT" value={height} onChangeText={setHeight} placeholder="0" keyboardType="decimal-pad" flex={1} />
-          </FormRow>
-          <FormRow>
-            <FormField label="DIM. UOM" value={dimUOM} onChangeText={setDimUOM} placeholder="mm / cm / in" flex={1} />
-            <FormField label="WEIGHT" value={weight} onChangeText={setWeight} placeholder="0" keyboardType="decimal-pad" flex={1} />
-            <FormField label="WT. UOM" value={weightUOM} onChangeText={setWeightUOM} placeholder="kg / g" flex={1} />
-          </FormRow>
-          <FormField label="DESCRIPTION" value={desc} onChangeText={setDesc} placeholder="Optional notes…" multiline />
-        </FormSectionCard>
-      </MasterFormSheet>
     </View>
   );
 }
@@ -903,5 +670,5 @@ const st = StyleSheet.create({
   countPill: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: lux.surfaceSoft, borderWidth: 1, borderColor: lux.line },
   countTxt: { fontFamily: font.bold, fontSize: 10, color: lux.inkSoft },
   pills: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  delBtn: { width: 44, height: 46, borderRadius: 13, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 44, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
 });

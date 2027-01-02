@@ -242,7 +242,7 @@ export function CustomerStatementTab({
     if (!data || downloading) return;
     setDownloading(true);
     try {
-      const orgName = String(data.OrgInfo?.Name ?? 'R2K ERP').trim();
+      const orgName = String(data.OrgInfo?.Name ?? 'R2K One').trim();
       const fromLabel = data.FromDate ? fmtDate(data.FromDate, dateFmt) : '';
       const toLabel = data.ToDate ? fmtDate(data.ToDate, dateFmt) : '';
       const lines: string[] = [
@@ -281,7 +281,7 @@ export function CustomerStatementTab({
 
   const handleShareSummary = async () => {
     if (!data) return;
-    const orgName = String(data.OrgInfo?.Name ?? 'R2K ERP').trim();
+    const orgName = String(data.OrgInfo?.Name ?? 'R2K One').trim();
     const fromLabel = data.FromDate ? fmtDate(data.FromDate, dateFmt) : '';
     const toLabel = data.ToDate ? fmtDate(data.ToDate, dateFmt) : '';
     const summaryLines = [

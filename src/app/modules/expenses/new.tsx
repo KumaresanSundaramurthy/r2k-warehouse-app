@@ -16,6 +16,8 @@ import { useAuth } from '@/lib/auth';
 import { CalendarSheet, OptionSheet, fmtInvoiceDate, todayYmd } from '@/lib/invoiceKit';
 import { ModuleHeader } from '@/lib/ModuleUI';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { FormFooter } from '@/lib/FormFooter';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { Ionicons, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
@@ -214,7 +216,7 @@ export default function NewExpenseRoute() {
             </View>
           </ScrollView>
 
-          <SafeAreaView edges={['bottom']} style={st.footerBar}>
+          <FormFooter>
             <View style={st.footerRow}>
               <Pressable onPress={submit} disabled={saving} style={st.saveBtn}>
                 {saving ? (
@@ -224,7 +226,7 @@ export default function NewExpenseRoute() {
                 )}
               </Pressable>
             </View>
-          </SafeAreaView>
+          </FormFooter>
         </KeyboardAvoidingView>
       )}
 
@@ -301,10 +303,9 @@ const st = StyleSheet.create({
     paddingHorizontal: 12, paddingTop: 10, minHeight: 74, textAlignVertical: 'top',
     fontFamily: font.med, fontSize: 13.5, color: lux.ink,
   },
-  footerBar: { backgroundColor: lux.sageBand, borderTopWidth: 1, borderTopColor: lux.sageLine },
-  footerRow: { paddingHorizontal: 16, paddingVertical: 12 },
+  footerRow: { paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
   saveBtn: {
-    height: 48, borderRadius: 14, backgroundColor: lux.emerald,
+    height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.emerald,
     alignItems: 'center', justifyContent: 'center',
   },
   saveTxt: { fontFamily: font.bold, fontSize: 14.5, color: '#FFFFFF' },

@@ -13,6 +13,8 @@ import {
 import { font, lux, luxShadow } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { useBottomSheetMotion } from '@/lib/ModuleUI';
+import { FOOT, sheetCurve } from '@/lib/sheetCurve';
+import { isPdfUrl, usePdfViewer } from '@/lib/PdfViewerModal';
 import { T } from '@/lib/T';
 import { AnimatedView, Ionicons, Pressable, SafeAreaView, ScrollView, View } from '@/lib/ThemeUI';
 
@@ -71,7 +73,7 @@ export function DetailSheet({
         </Animated.View>
         <AnimatedView style={[st.sheet, sheetStyle]}>
           {/* Soft-Sage Header Band (drag handle or header downward to dismiss) */}
-          <View style={st.headBand} collapsable={false} {...panHandlers}>
+          <View style={[st.headBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
             <View style={st.handleHit}>
               <View style={st.handle} />
             </View>
@@ -143,7 +145,7 @@ export function DetailSheet({
 
           {/* Soft-Sage Footer Band (actions differ per module) */}
           {footer && !loading && !error && (
-            <SafeAreaView edges={['bottom']} style={st.footBand}>
+            <SafeAreaView edges={['bottom']} style={[st.footBand, sheetCurve.foot]}>
               <View style={st.footRow}>{footer}</View>
             </SafeAreaView>
           )}
@@ -398,6 +400,7 @@ export function ImageCarouselModal({
 }
 
 export function DetailGallery({ attachments }: { attachments: Array<Record<string, any>> }) {
+  const pdfViewer = usePdfViewer();
   const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
   const imgs: Array<{ key: string; url: string; name: string }> = [];
   const docs: Array<{ key: string; url: string; name: string }> = [];
@@ -428,7 +431,14 @@ export function DetailGallery({ attachments }: { attachments: Array<Record<strin
       {docs.length > 0 && (
         <View style={{ gap: 7, marginTop: imgs.length > 0 ? 8 : 0 }}>
           {docs.map((doc) => (
-            <Pressable key={doc.key} onPress={() => Linking.openURL(doc.url).catch(() => {})} style={st.docChip}>
+            <Pressable
+              key={doc.key}
+              onPress={() => {
+                if (isPdfUrl(doc.url, null, doc.name)) pdfViewer.open({ url: doc.url, title: doc.name });
+                else Linking.openURL(doc.url).catch(() => {});
+              }}
+              style={st.docChip}
+            >
               <Ionicons name="document-text-outline" size={15} color={lux.emerald} />
               <T style={st.docName} numberOfLines={1}>{doc.name}</T>
               <Ionicons name="open-outline" size={13} color={lux.inkFaint} />
@@ -458,12 +468,12 @@ export function DetailGallery({ attachments }: { attachments: Array<Record<strin
 
 export const detailFooterStyles = StyleSheet.create({
   btnPrimary: {
-    flex: 1, height: 46, borderRadius: 13, backgroundColor: lux.emerald,
+    flex: 1, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.emerald,
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
   },
   btnPrimaryTxt: { fontFamily: font.bold, fontSize: 13.5, color: '#FFFFFF' },
   btnSecondary: {
-    flex: 1, height: 46, borderRadius: 13, backgroundColor: lux.white,
+    flex: 1, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.white,
     borderWidth: 1, borderColor: '#C6D4CB',
     flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7,
   },
@@ -569,7 +579,7 @@ const st = StyleSheet.create({
   scroll: { backgroundColor: '#FAF9F6' },
   body: { padding: 16, paddingBottom: 22, gap: 11 },
   footBand: { backgroundColor: lux.sageBand, borderTopWidth: 1, borderTopColor: lux.sageLine },
-  footRow: { flexDirection: 'row', gap: 10, paddingHorizontal: 18, paddingTop: 12, paddingBottom: 14 },
+  footRow: { flexDirection: 'row', gap: 10, paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
 
   card: { backgroundColor: lux.white, borderRadius: 16, padding: 14, borderWidth: 1, borderColor: lux.line, gap: 8, ...luxShadow },
   overline: { fontFamily: font.bold, fontSize: 10, letterSpacing: 0.9, color: lux.inkMuted },

@@ -9,7 +9,7 @@
 import { Stack, router } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator, RefreshControl, StyleSheet,
+  ActivityIndicator, Alert, RefreshControl, StyleSheet,
 } from 'react-native';
 
 import {
@@ -25,9 +25,10 @@ import {
   moduleStyles as ms, statusPillTone,
 } from '@/lib/ModuleUI';
 import { BrandLoader } from '@/lib/BrandLoader';
+import { ExportFormat, ExportSheet, exportListData } from '@/lib/exportClient';
 import { T } from '@/lib/T';
 import { useModuleAccess } from '@/lib/useModuleAccess';
-import { FlatList, Ionicons, Pressable, View } from '@/lib/ThemeUI';
+import { FlatList, Ionicons, KEEP_DARK, KEEP_GOLD, Pressable, View } from '@/lib/ThemeUI';
 
 type StatusTab = 'All' | 'Pending' | 'Paid' | 'Drafts' | 'Cancelled';
 
@@ -101,8 +102,11 @@ export default function TransListScreen({ config }: { config: TransListConfig })
   const { session } = useAuth();
   const access = useModuleAccess(session, config.moduleUID);
   const canCreate = access.canAction('create');
+  const canExport = access.canAction('export');
   const createRoute = CREATE_ROUTES[config.moduleUID];
   const dateFmt = session?.GenSettings?.ListDateFormat ?? 'd M Y';
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<ExportFormat | null>(null);
 
   const [tab, setTab] = useState<StatusTab>('All');
   const [search, setSearch] = useState('');
@@ -221,6 +225,35 @@ export default function TransListScreen({ config }: { config: TransListConfig })
     setPreset(DEFAULT_PRESET);
   };
 
+  const handleExport = async (format: ExportFormat) => {
+    if (!session || exporting) return;
+    setExporting(format);
+    try {
+      const { DateFrom, DateTo } = presetDates(preset);
+      const apiStatus = TAB_TO_API_STATUS[tab];
+      const exportFilter: TransFilter = {
+        ...(debounced ? { Name: debounced } : {}),
+        ...(apiStatus ? { Status: apiStatus } : {}),
+        ...(DateFrom ? { DateFrom } : {}),
+        ...(DateTo ? { DateTo } : {}),
+      };
+      const result = await exportListData({
+        moduleUID: config.moduleUID,
+        type: format,
+        fileBaseName: config.title.replace(/\s+/g, '_'),
+        orgId: session.Org.OrgUID,
+        userId: session.User.UserUID,
+        branchId: session.Org.BranchUID || 1,
+        filter: exportFilter as Record<string, unknown>,
+      });
+      if (!result.cancelled) setExportOpen(false);
+    } catch (e: any) {
+      Alert.alert('Export failed', e?.message ?? `Could not export ${config.title.toLowerCase()}.`);
+    } finally {
+      setExporting(null);
+    }
+  };
+
   const activePills: ActiveFilterPill[] = [
     ...(tab !== 'All' ? [{ key: 'tab', label: tab, onRemove: () => setTab('All') }] : []),
     ...(isCustomDate ? [{ key: 'date', label: rangeLabel, onRemove: () => setPreset(DEFAULT_PRESET) }] : []),
@@ -337,10 +370,31 @@ export default function TransListScreen({ config }: { config: TransListConfig })
       <ModuleHeader
         title={config.title}
         subtitle={`${loading && rows.length === 0 ? 'Loading…' : `${total} ${total === 1 ? 'record' : 'records'}`}  ·  ${rangeLabel}`}
-        actionLabel={canCreate && createRoute ? 'New' : undefined}
-        actionIcon="add"
-        onAction={canCreate && createRoute ? () => router.push(createRoute as any) : undefined}
-        badgeIcon={!(canCreate && createRoute) ? config.icon : undefined}
+        right={
+          <View style={st.hdrRight}>
+            {canExport && (
+              <Pressable
+                onPress={() => setExportOpen(true)}
+                style={({ pressed }) => [st.hdrExportBtn, pressed && { opacity: 0.8 }]}
+                accessibilityRole="button"
+                accessibilityLabel={`Export ${config.title.toLowerCase()}`}
+              >
+                <Ionicons name="download-outline" size={17} color={lux.gold} />
+              </Pressable>
+            )}
+            {canCreate && createRoute && (
+              <Pressable
+                onPress={() => router.push(createRoute as any)}
+                style={({ pressed }) => [st.hdrNewBtn, pressed && { opacity: 0.88, transform: [{ scale: 0.97 }] }]}
+                accessibilityRole="button"
+                accessibilityLabel={`New ${config.title.toLowerCase()}`}
+              >
+                <Ionicons name="add" size={16} color={KEEP_DARK} />
+                <T style={st.hdrNewTxt}>New</T>
+              </Pressable>
+            )}
+          </View>
+        }
       />
 
       <View style={ms.pad}>
@@ -451,11 +505,41 @@ export default function TransListScreen({ config }: { config: TransListConfig })
         onSelect={(key) => { setDraftPreset(key as DatePreset); setDateOpen(false); setTimeout(() => setFilterOpen(true), 120); }}
         onClose={() => { setDateOpen(false); setTimeout(() => setFilterOpen(true), 120); }}
       />
+
+      <ExportSheet
+        visible={exportOpen}
+        title={`Export ${config.title}`}
+        subtitle={`${total} ${total === 1 ? 'record' : 'records'}  ·  ${rangeLabel}`}
+        exporting={exporting}
+        onSelect={handleExport}
+        onClose={() => setExportOpen(false)}
+      />
     </View>
   );
 }
 
 const st = StyleSheet.create({
+  hdrRight: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  hdrExportBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: 'rgba(255, 255, 255, 0.10)',
+    borderWidth: 1,
+    borderColor: 'rgba(200, 169, 107, 0.35)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  hdrNewBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: KEEP_GOLD,
+    paddingHorizontal: 13,
+    paddingVertical: 9,
+    borderRadius: 12,
+  },
+  hdrNewTxt: { fontFamily: font.bold, fontSize: 13, color: KEEP_DARK },
   card: {
     backgroundColor: lux.white,
     borderRadius: 17,

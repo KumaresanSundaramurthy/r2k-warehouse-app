@@ -1,5 +1,5 @@
 /**
- * Shared quiet-luxury UI building blocks for R2K ERP mobile screens.
+ * Shared quiet-luxury UI building blocks for R2K One mobile screens.
  *
  * Single source of truth: modify a component here (e.g. ModuleHeader,
  * SearchFilterRow, StatsRibbon, FilterSheet) and every module screen in the
@@ -9,12 +9,15 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Animated, Dimensions, Easing, Modal, PanResponder, StyleSheet,
+  Animated, Dimensions, Easing, KeyboardAvoidingView, Modal, PanResponder, Platform, StyleSheet,
 } from 'react-native';
 
 import { font, lux, luxShadow } from '@/lib/appTheme';
 import { compactInr } from '@/lib/invoiceKit';
+import { ScreenStatusBar } from '@/lib/ScreenStatusBar';
+import { FOOT, sheetCurve } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
+import { useKeyboardHeight } from '@/lib/useKeyboardHeight';
 import { AnimatedView, Ionicons, KEEP_DARK, KEEP_GOLD, Pressable, SafeAreaView, ScrollView, TextInput, View } from '@/lib/ThemeUI';
 
 /* ── Shared status pill colors ── */
@@ -79,6 +82,7 @@ export function ModuleHeader({
       end={{ x: 1, y: 1 }}
       style={st.heroHeader}
     >
+        <ScreenStatusBar style="light" />
       <View style={st.heroGlow} pointerEvents="none" />
       <SafeAreaView edges={['top']}>
         <View style={st.head}>
@@ -512,8 +516,8 @@ export function FilterSheet({
         <Animated.View style={[StyleSheet.absoluteFill, st.modalBackdrop, backdropStyle]}>
           <Pressable style={StyleSheet.absoluteFill} onPress={dismiss} />
         </Animated.View>
-        <AnimatedView style={[st.filterSheet, sheetStyle]}>
-          <View style={st.fsHeadBand} collapsable={false} {...panHandlers}>
+        <AnimatedView style={[st.filterSheet, st.fsSheetCurved, sheetStyle]}>
+          <View style={[st.fsHeadBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
             <View style={st.sheetHandle} />
             <View style={st.fsHead}>
               <View style={st.fsHeadLeft}>
@@ -535,7 +539,7 @@ export function FilterSheet({
             {children}
           </ScrollView>
 
-          <SafeAreaView edges={['bottom']} style={st.fsFootBand}>
+          <SafeAreaView edges={['bottom']} style={[st.fsFootBand, sheetCurve.foot]}>
             <View style={st.fsFoot}>
               <Pressable onPress={onReset} style={st.fsResetBtn}>
                 <T style={st.fsResetTxt}>Reset</T>
@@ -626,6 +630,87 @@ export function FilterPickerRow({
         <Ionicons name="chevron-forward" size={16} color={lux.inkSoft} />
       )}
     </Pressable>
+  );
+}
+
+/* ── 6. Generic Form Bottom Sheet ── */
+export type FormSheetProps = {
+  visible: boolean;
+  title: string;
+  subtitle?: string;
+  /** Ionicons icon name shown in the header. */
+  icon?: string;
+  iconColor?: string;
+  iconBg?: string;
+  onClose: () => void;
+  onSave: () => void;
+  saveLabel?: string;
+  saving?: boolean;
+  children: React.ReactNode;
+};
+
+/**
+ * Common animated bottom-sheet for any in-app form (Bank/UPI, address, notes, etc.).
+ * Same swipe-to-dismiss motion as FilterSheet; footer is Cancel + Save instead of Reset + Apply.
+ */
+export function FormSheet({
+  visible, title, subtitle,
+  icon = 'pencil-outline', iconColor, iconBg,
+  onClose, onSave, saveLabel = 'Save', saving = false,
+  children,
+}: FormSheetProps) {
+  const { modalVisible, dismiss, panHandlers, backdropStyle, sheetStyle } = useBottomSheetMotion(visible, onClose);
+  const keyboard = useKeyboardHeight();
+
+  return (
+    <Modal visible={modalVisible} transparent animationType="none" statusBarTranslucent onRequestClose={dismiss}>
+      {/* iOS is handled by KeyboardAvoidingView; Android needs the padding itself */}
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={[st.modalOverlay, Platform.OS === 'android' && { paddingBottom: keyboard }]}
+      >
+        <Animated.View style={[StyleSheet.absoluteFill, st.modalBackdrop, backdropStyle]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={dismiss} />
+        </Animated.View>
+        <AnimatedView style={[st.formSheet, sheetStyle]}>
+          <View style={[st.fsHeadBand, sheetCurve.head]} collapsable={false} {...panHandlers}>
+            <View style={st.sheetHandle} />
+            <View style={st.fsHead}>
+              <View style={st.fsHeadLeft}>
+                <View style={[st.fsHeadIcon, iconBg ? { backgroundColor: iconBg, borderColor: 'transparent' } : null]}>
+                  <Ionicons name={icon as never} size={18} color={iconColor ?? lux.emerald} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <T style={st.fsTitle}>{title}</T>
+                  {!!subtitle && <T style={st.fsSub} numberOfLines={1}>{subtitle}</T>}
+                </View>
+              </View>
+              <Pressable onPress={dismiss} disabled={saving} style={st.fsClose} hitSlop={8} accessibilityLabel="Close">
+                <Ionicons name="close" size={18} color={lux.inkSoft} />
+              </Pressable>
+            </View>
+          </View>
+          <ScrollView
+            style={st.fsScroll}
+            contentContainerStyle={st.fsFormBody}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            {children}
+          </ScrollView>
+          <SafeAreaView edges={['bottom']} style={[st.fsFootBand, sheetCurve.foot]}>
+            <View style={st.fsFoot}>
+              <Pressable onPress={dismiss} disabled={saving} style={st.fsResetBtn}>
+                <T style={st.fsResetTxt}>Cancel</T>
+              </Pressable>
+              <Pressable onPress={onSave} disabled={saving} style={[st.fsApplyBtn, saving && { opacity: 0.55 }]}>
+                <T style={st.fsApplyTxt}>{saving ? 'Saving…' : saveLabel}</T>
+              </Pressable>
+            </View>
+          </SafeAreaView>
+        </AnimatedView>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }
 
@@ -828,10 +913,13 @@ const st = StyleSheet.create({
   healthTrack: { flexDirection: 'row', height: 3, backgroundColor: '#EDF1EE' },
   healthSeg: { height: '100%' },
 
-  /* FilterSheet */
+  /* FilterSheet / FormSheet */
   modalOverlay: { flex: 1, justifyContent: 'flex-end' },
   modalBackdrop: { backgroundColor: 'rgba(17, 29, 23, 0.42)' },
   filterSheet: { backgroundColor: '#FAF9F6', borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '82%', overflow: 'hidden' },
+  formSheet: { backgroundColor: '#FAF9F6', borderTopLeftRadius: 28, borderTopRightRadius: 28, maxHeight: '90%', flexShrink: 1, overflow: 'hidden' },
+  fsFormBody: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 20 },
+  fsSheetCurved: { backgroundColor: '#FAF9F6' },
   fsHeadBand: { backgroundColor: lux.sageBand, paddingHorizontal: 20, paddingTop: 10, paddingBottom: 14, borderBottomWidth: 1, borderBottomColor: lux.sageLine },
   sheetHandle: { alignSelf: 'center', width: 38, height: 4, borderRadius: 2, backgroundColor: '#B9CBC0', marginBottom: 12 },
   fsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
@@ -860,10 +948,10 @@ const st = StyleSheet.create({
   },
   fsPickerTxt: { flex: 1, fontFamily: font.semi, fontSize: 13.5, color: '#183024' },
   fsFootBand: { backgroundColor: lux.sageBand, borderTopWidth: 1, borderTopColor: lux.sageLine },
-  fsFoot: { flexDirection: 'row', gap: 10, paddingHorizontal: 20, paddingTop: 12, paddingBottom: 14 },
-  fsResetBtn: { height: 46, paddingHorizontal: 22, borderRadius: 13, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
+  fsFoot: { flexDirection: 'row', gap: 10, paddingHorizontal: FOOT.padX, paddingTop: FOOT.padTop, paddingBottom: FOOT.padBottom },
+  fsResetBtn: { height: FOOT.btn, paddingHorizontal: 22, borderRadius: FOOT.radius, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
   fsResetTxt: { fontFamily: font.bold, fontSize: 14, color: '#354B40' },
-  fsApplyBtn: { flex: 1, height: 46, borderRadius: 13, backgroundColor: lux.emerald, alignItems: 'center', justifyContent: 'center' },
+  fsApplyBtn: { flex: 1, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.emerald, alignItems: 'center', justifyContent: 'center' },
   fsApplyTxt: { fontFamily: font.bold, fontSize: 14, color: '#FFFFFF' },
 
   /* EmptyState */

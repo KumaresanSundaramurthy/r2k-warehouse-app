@@ -67,7 +67,9 @@ const RAINBOW_LOCATIONS = [0, 0.2, 0.42, 0.64, 0.84, 1] as const;
 function isHiddenRoute(pathname: string): boolean {
   return (
     pathname.endsWith('/new')
+    || pathname.endsWith('-new')
     || pathname.includes('/edit')
+    || pathname.endsWith('-edit')
     || /\/modules\/[^/]+\/\d+(\/|$)/.test(pathname)
   );
 }
@@ -104,11 +106,8 @@ export default function RainbowFooter({ activeTabName }: { activeTabName?: strin
 
   const onTabPress = (tab: FooterTab) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
-    if (tab.key === 'invoices' || tab.key === 'products') {
-      router.push(tab.href as any);
-      return;
-    }
-    router.navigate(tab.href as any);
+    if (pathname === tab.href) return; // already here — no-op
+    router.navigate(tab.href as any); // navigate() pops to existing screen; push() duplicates
   };
 
   const onHubPage = activeTabName

@@ -23,10 +23,11 @@ import {
   saveProfileExperience, saveProfileSignature, setDefaultProfileSignature,
   setPrimaryProfileContact,
 } from '@/lib/api';
-import { fmtIndian, font, lux, luxShadow } from '@/lib/appTheme';
+import { fmtIndian, font, lux, luxShadow, toDecimalText } from '@/lib/appTheme';
 import { BrandLoader } from '@/lib/BrandLoader';
 import { FormField, FormRow, FormSectionCard, MasterFormSheet } from '@/lib/MasterFormSheet';
 import { DobPickerSheet } from '@/lib/PartyFormPickers';
+import { isPdfUrl, usePdfViewer } from '@/lib/PdfViewerModal';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { Ionicons, KEEP_WHITE, Pressable, ScrollView, View } from '@/lib/ThemeUI';
@@ -273,6 +274,7 @@ export function ProfileDocumentsTab({
   onChange: (rows: Record<string, any>[]) => void;
 }) {
   const toast = useToast();
+  const pdfViewer = usePdfViewer();
   const [docType, setDocType] = useState('ID Proof');
   const [uploading, setUploading] = useState(false);
 
@@ -348,7 +350,16 @@ export function ProfileDocumentsTab({
                 <T style={st.cardSub}>{a.DocType || 'General'}{a.FileSize ? ` · ${fmtSize(Number(a.FileSize))}` : ''}</T>
               </View>
               {/^https?:\/\//i.test(url) && (
-                <Pressable onPress={() => Linking.openURL(url).catch(() => {})} style={st.iconAction}>
+                <Pressable
+                  onPress={() => {
+                    if (isPdfUrl(url, String(a.FileType ?? ''), String(a.FileName ?? ''))) {
+                      pdfViewer.open({ url, title: String(a.FileName || 'Document') });
+                    } else {
+                      Linking.openURL(url).catch(() => {});
+                    }
+                  }}
+                  style={st.iconAction}
+                >
                   <Ionicons name="open-outline" size={17} color={lux.emerald} />
                 </Pressable>
               )}
@@ -633,7 +644,7 @@ export function ProfileExpensesTab({ session }: { session: Session }) {
     const id = Number(r.ExpenseUID || 0);
     setUid(id); setType(String(r.ReimbursementType || 'Travel'));
     setCategory(String(r.Category ?? '')); setMerchant(String(r.Merchant ?? ''));
-    setAmount(String(r.Amount ?? '')); setExpDate(String(r.ExpenseDate ?? '').slice(0, 10));
+    setAmount(toDecimalText(r.Amount, Number(session.GenSettings?.DecimalPoints ?? 2))); setExpDate(String(r.ExpenseDate ?? '').slice(0, 10));
     setRef(String(r.Reference ?? '')); setDesc(String(r.Description ?? ''));
     setReceipts([]); setExistingReceipts([]); setErr(''); setFormOpen(true);
     if (id > 0) {

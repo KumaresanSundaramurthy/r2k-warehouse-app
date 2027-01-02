@@ -1,5 +1,5 @@
 /**
- * Filter wrapper for Products (`api/inventory/getPageDetails`).
+ * Filter wrapper for the Products items list.
  * Reuses the app's single common `FilterSheet` shell (sage header/footer bands,
  * swipe-to-dismiss animation, ivory body, emerald active pills) and
  * `FilterPickerRow` (matching the Invoice filter's Customer dropdown).
@@ -9,8 +9,10 @@ import {
   StyleSheet,
 } from 'react-native';
 
+import { getProductDropdowns } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { FilterPickerRow, FilterPill, FilterSectionLabel, FilterSheet } from '@/lib/ModuleUI';
-import { LocationPickerSheet } from '@/lib/PartyFormPickers';
+import { MultiPickerSheet } from '@/lib/MultiPickerSheet';
 import { View } from '@/lib/ThemeUI';
 
 export type ProductSortKey = 'default' | 'name_asc' | 'name_desc' | 'qty_desc' | 'qty_asc' | 'sell_desc' | 'sell_asc';
@@ -63,6 +65,7 @@ export function ProductFilterSheet({
 }) {
   const [draft, setDraft] = useState<ProductFilterState>(value);
   const [catOpen, setCatOpen] = useState(false);
+  const { session } = useAuth();
   const wasVisible = useRef(false);
 
   useEffect(() => {
@@ -72,10 +75,15 @@ export function ProductFilterSheet({
 
   const toggleStr = (arr: string[], s: string) => (arr.includes(s) ? arr.filter((x) => x !== s) : [...arr, s]);
 
-  const selectedCatId = draft.CategoryUID[0] ?? 0;
-  const selectedCatName = selectedCatId > 0
-    ? (categories.find((c) => c.CategoryUID === selectedCatId)?.Name ?? '')
-    : '';
+  const selectedCatNames = categories.filter((c) => draft.CategoryUID.includes(c.CategoryUID)).map((c) => c.Name);
+
+  // Uses the list the screen already has; fetches only if it has not arrived yet
+  const loadCategories = async () => {
+    const list = categories.length || !session
+      ? categories
+      : (await getProductDropdowns(session)).categories.map((c: any) => ({ CategoryUID: Number(c.CategoryUID ?? c.id ?? 0), Name: String(c.Name ?? c.CategoryName ?? '') }));
+    return list.filter((c) => c.CategoryUID > 0 && c.Name).map((c) => ({ id: c.CategoryUID, label: c.Name }));
+  };
 
   return (
     <>
@@ -109,7 +117,7 @@ export function ProductFilterSheet({
         <FilterSectionLabel title="CATEGORY" />
         <FilterPickerRow
           icon="grid-outline"
-          value={selectedCatName || null}
+          value={selectedCatNames.join(', ') || null}
           placeholder="All categories"
           onPress={() => setCatOpen(true)}
           onClear={() => setDraft((d) => ({ ...d, CategoryUID: [] }))}
@@ -136,19 +144,15 @@ export function ProductFilterSheet({
         </View>
       </FilterSheet>
 
-      <LocationPickerSheet
+      <MultiPickerSheet
         visible={catOpen}
         title="Category"
-        placeholder="Search category…"
-        items={[
-          { id: 0, name: 'All categories' },
-          ...categories.map((c) => ({ id: c.CategoryUID, name: c.Name })),
-        ]}
-        selectedName={selectedCatName || 'All categories'}
-        loading={false}
-        onSelect={(item) => {
-          const id = Number(item.id) || 0;
-          setDraft((d) => ({ ...d, CategoryUID: id > 0 ? [id] : [] }));
+        noun="categories"
+        selectedIds={draft.CategoryUID}
+        load={loadCategories}
+        onDone={(picked) => {
+          setDraft((d) => ({ ...d, CategoryUID: picked.map((o) => o.id) }));
+          setCatOpen(false);
         }}
         onClose={() => setCatOpen(false)}
       />

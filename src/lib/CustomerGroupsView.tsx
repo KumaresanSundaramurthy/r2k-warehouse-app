@@ -30,6 +30,7 @@ import {
   EMPTY_PARTY_FILTER, PartyFilterSheet, PartyFilterState, countPartyFilters,
 } from '@/lib/PartyFilterSheet';
 import { LocationPickerSheet } from '@/lib/PartyFormPickers';
+import { FOOT } from '@/lib/sheetCurve';
 import { T } from '@/lib/T';
 import { useToast } from '@/lib/Toast';
 import { validateEmail, validateGSTIN, validateMobileNumber } from '@/lib/validation';
@@ -472,6 +473,8 @@ export function PartyGroupsView({
         value={filterState}
         groupTypes={filterGroupTypes}
         onApply={(next) => {
+          // Unchanged filter triggers no reload, so the loader would never stop
+          if (JSON.stringify(next) === JSON.stringify(filterState)) return;
           setRows([]);
           setTotal(0);
           setLoading(true);
@@ -876,8 +879,8 @@ const st = StyleSheet.create({
   subTxt: { flex: 1, fontSize: 10.5, fontFamily: font.med, color: lux.inkFaint },
   payTxt: { fontSize: 10.5, fontFamily: font.semi, color: lux.emeraldDeep },
 
-  delBtn: { width: 40, height: 44, borderRadius: 12, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
-  smIconBtn: { width: 40, height: 44, borderRadius: 12, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
+  delBtn: { width: 40, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.redTint, borderWidth: 1, borderColor: '#F4CBD5', alignItems: 'center', justifyContent: 'center' },
+  smIconBtn: { width: 40, height: FOOT.btn, borderRadius: FOOT.radius, backgroundColor: lux.white, borderWidth: 1, borderColor: '#C6D4CB', alignItems: 'center', justifyContent: 'center' },
 
   noMem: { fontFamily: font.med, fontSize: 12, color: lux.inkMuted, textAlign: 'center', paddingVertical: 10 },
   memRow: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 },
